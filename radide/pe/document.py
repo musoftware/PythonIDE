@@ -56,6 +56,8 @@ class PeDocument:
         self.saved_state = self._state()
         self._analysis = None
         self._maps = None
+        self._protections = None
+        self._deep_audit = None
         self.listeners = []
 
     @classmethod
@@ -78,6 +80,8 @@ class PeDocument:
         self.patches, self.spare = list(patches), dict(spare)
         if code_changed:
             self._maps = None
+            self._protections = None
+            self._deep_audit = None
             if self._analysis is not None:
                 self._analysis.img = self.img
         self._changed()
@@ -162,6 +166,20 @@ class PeDocument:
     def refresh_maps(self) -> list[M.MsgMap]:
         self._maps = None
         return self.message_maps()
+
+    def protections(self, refresh: bool = False):
+        if self._protections is None or refresh:
+            from .protections import analyze_protections
+            self._protections = analyze_protections(self.img)
+            self._deep_audit = None
+        return self._protections
+
+    def deep_audit(self, refresh: bool = False):
+        rep = self.protections(refresh=refresh)
+        if self._deep_audit is None or refresh:
+            from .protection_audit import analyze_deep_audit
+            self._deep_audit = analyze_deep_audit(self.img, rep)
+        return rep, self._deep_audit
 
     # ================================================================ resources
     def find(self, rtype, name=None, lang=None) -> list[R.ResEntry]:

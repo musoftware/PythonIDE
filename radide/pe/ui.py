@@ -25,6 +25,7 @@ from . import resources as R
 from .document import EditError, PeDocument
 from ._ui_common import ROLE, _int, _res_name, mono
 from ._ui_dialogs import DialogEditor
+from ._protections_ui import ProtectionsPanel
 from ._ui_panels import (EditInstructionDialog, FunctionPicker, HexPanel, ImagePanel, MenuEditorPanel,
     TableEditor, TextPanel)
 
@@ -66,6 +67,7 @@ class PeWorkbench(QWidget):
         self._build_resources()
         self._build_code()
         self._build_mfc()
+        self._build_protections()
         self._build_patches()
         self._build_info()
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -125,6 +127,12 @@ class PeWorkbench(QWidget):
             warn.append("Control Flow Guard is on")
         if img.directory(14)[0]:
             warn.append(".NET assembly - resources only, use the .NET tools for code")
+        try:
+            prot = self.doc.protections()
+            if prot.musoft_profile or any(f.category in ("Protector", "Packer", "Obfuscator") for f in prot.findings):
+                warn.append(prot.summary_line())
+        except Exception:  # noqa: BLE001
+            pass
         self.banner.setText("  |  ".join(parts + warn))
 
     def undo(self) -> None:
@@ -139,6 +147,8 @@ class PeWorkbench(QWidget):
         self.fill_tree(keep=True)
         self.fill_mfc()
         self.fill_patches()
+        if self.tabs.currentWidget() is self.protections_panel:
+            self.protections_panel.load(refresh=True)
         self._update_actions()
 
     # ---------------------------------------------------------------- resources tab
@@ -885,7 +895,11 @@ class PeWorkbench(QWidget):
                 return
         self.message.emit(f"No dialog matches the controls handled by {m.label}.")
 
-    # ---------------------------------------------------------------- patches / info
+    # ---------------------------------------------------------------- protections / patches / info
+    def _build_protections(self) -> None:
+        self.protections_panel = ProtectionsPanel(self)
+        self.tabs.addTab(self.protections_panel, "Protections")
+
     def _build_patches(self) -> None:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -960,6 +974,8 @@ class PeWorkbench(QWidget):
         elif w is self.mfc_tab:
             self.ensure_analysis()
             self.fill_mfc()
+        elif w is self.protections_panel:
+            self.protections_panel.load()
         elif w is self.info_view:
             self.fill_info()
 
