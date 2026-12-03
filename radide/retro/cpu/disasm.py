@@ -166,6 +166,7 @@ class Disassembly:
         self.code: dict[int, dict[int, Instr]] = {id(s): {} for s in segments}     # seg -> offset -> Instr
         self.owner: dict[int, dict[int, int]] = {id(s): {} for s in segments}      # seg -> byte offset -> instr off
         self.labels: dict[tuple[int, int], str] = {}                                # (seg id, offset) -> name
+        self.ram_jumps: dict[int, int] = {}            # 68000: RAM slot holding "jmp target" -> target
         self.equates: dict[str, int] = {}                                           # name -> value
         self.equate_docs: dict[str, str] = {}
         self.refs: dict[tuple[int, int], tuple[str, str]] = {}                      # (seg, instr off) -> (name, k)
@@ -324,6 +325,52 @@ class Disassembly:
             off += 4
         self._drain(undoc)
 
+    def _jump_builder(self, seg: Segment, off: int, ins: Instr):
+        """``move.w #$4EF9,(aD)+ / clr.l d1 / move.w (aS)+,d1 / move.l d1,(aD)+ / dbf`` fed by
+        ``lea table,aS / lea $FFxxxx,aD / move.w (aS)+,d0`` -> (table offset, first RAM slot): a list of word
+        addresses turned into a table of ``jmp`` instructions in RAM."""
+        m = re.fullmatch(r"#\$4EF9,\((a\d)\)\+", ins.operand)
+        if ins.mnemonic != "move.w" or not m:
+            return None
+        code, at, rows = self.code[id(seg)], off + ins.size, []
+        for _ in range(4):
+            nxt = code.get(at)
+            if nxt is None:
+                return None
+            rows.append(nxt)
+            at += nxt.size
+        source = re.fullmatch(r"\((a\d)\)\+,(d\d)", rows[1].operand)
+        if not source or rows[3].mnemonic != "dbf" or rows[3].target != ins.addr or \
+                rows[2].operand != f"{source[2]},({m[1]})+":
+            return None
+        table = slots = None
+        for _o, p in self._window(seg, off, 4):
+            reg = p.operand.rsplit(",", 1)[-1]
+            if p.mnemonic == "lea" and reg == source[1] and table is None:
+                table = p.target
+            elif p.mnemonic == "lea" and reg == m[1] and slots is None:
+                slots = p.target
+        if table is None or slots is None:
+            return None
+        return table, slots
+
+    def _add_ram_jumps(self, table: int, slots: int, undoc: bool) -> None:
+        """The table starts with the number of entries - 1, then one word address each."""
+        rom = self.segments[0]
+        data = rom.data
+        if not 0 <= table < len(data) - 2:
+            return
+        count = int.from_bytes(data[table:table + 2], "big") + 1
+        for i in range(min(count, 512)):
+            at = table + 2 + 2 * i
+            if at + 2 > len(data):
+                break
+            target = int.from_bytes(data[at:at + 2], "big")
+            if 0x200 <= target < len(data) and not target & 1:
+                self.ram_jumps[(slots + 6 * i) & 0xFFFFFF] = target
+                self._trace(rom, target, undoc)
+        self._drain(undoc)
+
     def _follow_68000(self, undoc: bool) -> None:
         for source, run_at, length in self.hints.copies:
             self._add_copy(source, run_at, length, undoc)
@@ -343,6 +390,9 @@ class Disassembly:
                         copy = self._copy_loop(seg, off, ins)
                         if copy:
                             self._add_copy(*copy, undoc)
+                        built = self._jump_builder(seg, off, ins)
+                        if built:
+                            self._add_ram_jumps(*built, undoc)
 
     # ------------------------------------------------------------------ jump tables
     def _prev_ins(self, seg: Segment, off: int):
@@ -556,6 +606,20 @@ class Disassembly:
                 if toff is not None and self._line_start(s2, toff) and toff in self.code[id(s2)]:
                     add(s2, toff, self._label_name(s2, target))
         rw_names: dict[tuple[int, str], str] = {}
+        if self.ram_jumps:                                  # calls through the RAM jump table: name the slots
+            rom = self.segments[0]
+            for seg in self.segments:
+                for off, ins in self.code[id(seg)].items():
+                    if ins.target is None or ins.target & 0xFFFFFF not in self.ram_jumps:
+                        continue
+                    target = self.ram_jumps[ins.target & 0xFFFFFF]
+                    toff = rom.exact(target)
+                    if toff not in self.code[id(rom)]:
+                        continue
+                    routine = self.labels.get((id(rom), toff)) or add(rom, toff, self._label_name(rom, target))
+                    name = f"RAMJMP_{ins.target & 0xFFFFFF:06X}"
+                    self.equates[name] = ins.target
+                    self.equate_docs[name] = f"RAM jump table slot -> {routine}"
         if self.system:                                      # second operand of a 68000 instruction: hardware
             for seg in self.segments:
                 for ins in self.code[id(seg)].values():
@@ -568,6 +632,10 @@ class Disassembly:
                 if ins.target is None or "{t}" not in ins.operand:
                     continue
                 t = ins.target
+                slot = f"RAMJMP_{t & 0xFFFFFF:06X}"
+                if self.equates.get(slot) == t:
+                    self.refs[(id(seg), off)] = (slot, "equ")
+                    continue
                 hit = None
                 for s2 in self._segments_for(seg, t):
                     toff = s2.exact(t)

@@ -82,6 +82,23 @@ def test_capstone():
     check("instruction sizes match capstone", not sizes, sizes[:10])
 
 
+def test_ram_jump_table():
+    rom = bytearray(synthetic_rom()[:0x200]) + bytearray(0x200)
+    code = bytes.fromhex("41F900000280" "43F8FA70" "3018" "32FC4EF9" "4281" "3218" "22C1" "51C8FFF4"
+                         "4EB8FA76" "60FE")
+    rom[0x200:0x200 + len(code)] = code
+    rom[0x220:0x222] = bytes.fromhex("4E73")
+    rom[0x280:0x286] = bytes.fromhex("0001" "02A0" "02B0")            # two entries
+    rom[0x2A0:0x2A2] = rom[0x2B0:0x2B2] = bytes.fromhex("4E75")
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-jmp-"))
+    src = work / "jmp.bin"
+    src.write_bytes(bytes(rom))
+    dis = write_listing(src, work / "jmp.lst")
+    out = (work / "jmp.lst").read_text(encoding="utf-8")
+    check("a jmp table built in RAM is traced", dis.ram_jumps == {0xFFFA70: 0x2A0, 0xFFFA76: 0x2B0}, dis.ram_jumps)
+    check("calls through it are named", "jsr (RAMJMP_FFFA76).w" in out and "slot -> L0002B0" in out, out)
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -179,6 +196,7 @@ if __name__ == "__main__":
     test_capstone()
     test_rom()
     test_ram_code()
+    test_ram_jump_table()
     test_project()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

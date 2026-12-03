@@ -203,6 +203,7 @@ def translate(dis, progress=None) -> str:
             if ins.kind == "call" and ins.target is not None:
                 for s2 in dis._segments_for(seg, ins.target):
                     called.add((id(s2), s2.exact(ins.target)))
+    called |= {(id(dis.segments[0]), t) for t in dis.ram_jumps.values()}   # reached through the RAM table
     routines: list[tuple[str, object, list[int]]] = []
     for seg in dis.segments:
         code = dis.code[id(seg)]
@@ -216,6 +217,12 @@ def translate(dis, progress=None) -> str:
             name = dis.labels.get((id(seg), group[0])) or f"L{seg.base + group[0]:06X}"
             routines.append((name, seg, group))
     names = {name for name, _s, _g in routines}
+    slots = {}                                          # RAMJMP_xxxxxx -> the routine behind the RAM slot
+    for slot, target in dis.ram_jumps.items():
+        rom = dis.segments[0]
+        routine = dis.labels.get((id(rom), rom.exact(target)))
+        if routine in names:
+            slots[f"RAMJMP_{slot:06X}"] = routine
     addresses = {name: seg.base + off for seg in dis.segments for (sid, off), name in dis.labels.items()
                  if sid == id(seg)}
     functions: list[tuple[str, list[str]]] = []
@@ -231,6 +238,7 @@ def translate(dis, progress=None) -> str:
 
         def fit(line: str, text: str) -> str:
             """Fit "goto X;" / "X();" to the functions that exist."""
+            line = re.sub(r"\b(RAMJMP_[0-9A-F]{6})(?=\(\);|;)", lambda m: slots.get(m[1], m[1]), line)
             goto = re.search(r"goto ([^;]+);", line)
             if goto:
                 target = goto[1]

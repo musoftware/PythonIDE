@@ -454,6 +454,8 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   checksum is fixed after each build (when the original's was right).
 * `game.c` - the traced code as simple ANSI C, one function per routine. A reading aid only (`FLAG()`, `ASM()`
   and `CALL()` mark what has no simple form); changes to it do not change the game.
+* A table of `jmp` instructions that the program builds in RAM from a list of word addresses is understood: its
+  routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
 Graphics, levels and sound are **not** extracted: each game stores them its own way. The assembler is
