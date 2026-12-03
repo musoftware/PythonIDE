@@ -347,7 +347,8 @@ def part_static():
 # ===================================================================== part 3: converted call sites
 CONVERTED = {
     # path: substrings that must stay in the file
-    "radide/app.py": ["install_status_progress", "import_python_program(src, target, interp))"],
+    "radide/_app_ui.py": ["install_status_progress"],
+    "radide/_app_files.py": ["import_python_program(src, target, interp))"],
     # web / New Project
     "radide/web_site/frameworks/backend_common.py": ["run_blocking"],
     "radide/web_site/frameworks/aspnet.py": ["with_progress("],
@@ -381,7 +382,8 @@ CONVERTED = {
     "radide/features/formatting.py": ['progress.track("Installing Prettier"'],
     "radide/features/rust_ide.py": ['progress.track("Installing rust-analyzer"'],
     "radide/features/vsx_market.py": ["run_bg_progress("],
-    "radide/features/git_full.py": ["progress.track_process(p", 'progress.track("Downloading GitHub CLI"'],
+    "radide/features/git_full.py": ["progress.track_process(p"],
+    "radide/features/_git_full_github.py": ['progress.track("Downloading GitHub CLI"'],
     "radide/features/git_panel.py": ["progress.track_process(p"],
     "radide/features/ai_settings.py": ["progress.track_process(pr"],
 }
