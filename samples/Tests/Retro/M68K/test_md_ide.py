@@ -68,6 +68,17 @@ if genesis.available():
                         "--frames", "400", "--shot", str(window)], cwd=str(HERE.parents[3]), capture_output=True,
                        text=True, timeout=200)
     check("the player window runs the ROM", r.returncode == 0 and window.is_file(), r.stderr[-600:])
+if len(sys.argv) > 1 and genesis.available():                 # a real game: what is found without any help
+    import json
+    report = w.output.toPlainText()
+    names = json.loads((folder / "hints.json").read_text(encoding="utf-8")).get("variables", {})
+    print("[analyze]\n" + "\n".join(x for x in report.splitlines() if x.startswith("[analyze]")))
+    check("the analysis names the player and the pad", {"PlayerX", "ButtonsHeld"} <= {v[0] for v in names.values()},
+          names)
+    levels = list((folder / "graphics" / "levels").glob("*.png"))
+    print(f"levels extracted by itself: {len(levels)}")
+    check("the sources carry the found names", "StatePlaying:" in (folder / "main.asm").read_text(encoding="utf-8"))
+
 from radide.features import retro_graph  # noqa: E402
 from PyQt6.QtWidgets import QMenu  # noqa: E402
 

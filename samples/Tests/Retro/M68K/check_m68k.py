@@ -194,6 +194,28 @@ def test_codeinfo():
           and "$20(a0)" in codeinfo.question(a, "Draw"))
 
 
+def test_discover_patterns():
+    from radide.retro.dev import codeinfo
+    from radide.retro.emu.genesis_discover import Found, patterns, save
+    src = "\n".join(["Reset:", "        bsr.w Sub                     ; 000200", "L000204:",
+                     "        move.w ($FFFFC000).w,d0       ; 000204", "        andi.w #$7C,d0",
+                     "        jsr L000220(pc,d0.w)", "        bra.s L000204", "Sub:", "        rts",
+                     "L000220:", "        bra.w L000230                 ; 000220", "L000230:",
+                     "        addq.w #1,($FFFFC002).w       ; 000230", "        cmpi.w #$A,($FFFFC002).w",
+                     "        beq.s L000230", "        move.w #$30,($FFFFC000).w", "        rts"])
+    found = patterns(codeinfo.analyze(src))
+    check("discover: the state loop", found["loops"] == [(0xFFC000, ("L000204", 0x204), "L000220")], found["loops"])
+    check("discover: the level counter and the next-level state",
+          [x[:3] for x in found["levels"]] == [(0xFFC002, 10, (0xFFC000, 0x30))], found["levels"])
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-dis-"))
+    (work / "hints.json").write_text('{"variables": {"FFC000": ["Mine", ""]}, "labels": {"204": "Loop"}}',
+                                     encoding="utf-8")
+    new = save(Found({0xFFC000: ("GameState", ""), 0xFFC002: ("LevelNumber", "")}, {0x204: "MainLoop"}), work)
+    text = (work / "hints.json").read_text(encoding="utf-8")
+    check("discover: the user's names are kept", not new and "Mine" in text and "Loop" in text
+          and "LevelNumber" in text and "MainLoop" not in text, text)
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -296,6 +318,7 @@ if __name__ == "__main__":
     test_video()
     test_callgraph()
     test_codeinfo()
+    test_discover_patterns()
     test_extract()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

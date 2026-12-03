@@ -458,6 +458,13 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
+**Auto Analyze** (when a project is made, or from Tools > Retro > Retro Development; no AI) finds by source
+patterns and by repeating the run with different buttons: the game state and main loop, the playing state, the
+level counter and how another level is loaded (it then writes `capture.json`, so all levels come out as
+pictures), the pad bytes, the frame counter and the player's X. Only confirmed findings are reported, into
+`hints.json`. The patterns are those of a state-driven game; other programs may give less or nothing. Level data
+formats and what the other routines mean are not found automatically.
+
 **Code Graph** analyses the routines: a panel says what the selected one reads, changes, takes in registers,
 which object fields and hardware it uses and whom it passes information to; the variables are drawn under it, and
 clicking one shows who changes and who reads it. Ask AI puts the code and these facts into the AI Chat box.

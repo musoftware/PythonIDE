@@ -705,7 +705,13 @@ def project_from_rom(win, rom, ask: bool = True) -> Path | None:
             r.check()
             r.update(done, total, text=_tr(text))
         res = create_project(rom, folder, name, "genesis", log=r.log, progress=report)
-        try:                                            # the project is complete without the pictures
+        try:                                            # the project is complete without the analysis
+            res = _auto_analyze(folder, rom, res, report, r.log)
+        except progress.Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            res.log.append(f"[analyze] stopped: {e}")
+        try:                                            # ... and without the pictures
             res.log.append(_extract_pictures(folder, rom, report))
         except progress.Cancelled:
             raise
@@ -725,9 +731,68 @@ def project_from_rom(win, rom, ask: bool = True) -> Path | None:
     win.log(res.summary())
     win.open_project(folder)
     for line in res.log:
-        if line.startswith("[graphics]"):
+        if line.startswith(("[graphics]", "[analyze]")):
             win.log(line)
     return folder
+
+
+def _auto_analyze(folder: Path, rom: Path, res, report, log):
+    """Find the game's variables, main routines and level loading by itself; put the names into the (still
+    unedited) sources. Returns the project result, with [analyze] lines in its log."""
+    from ..retro.emu import genesis
+    if not genesis.available():
+        res.log.append("[analyze] needs the 68000 core: pip install machine68k (then Auto Analyze)")
+        return res
+    from ..retro.dev.fromrom import redisassemble
+    from ..retro.emu.genesis_discover import discover, save
+    found = discover(rom, folder / res.main, progress=report)
+    if save(found, folder):
+        report(0, 0, "Writing the names into the sources")
+        again = redisassemble(folder, log=log)
+        (folder / (res.main + ".bak")).unlink(missing_ok=True)
+        again.log = res.log + again.log
+        res = again
+    res.log += [f"[analyze] {line}" for line in found.notes]
+    return res
+
+
+def auto_analyze(win, ask: bool = True):
+    """Tools > Retro > Retro Development: analyse the active Mega Drive project again."""
+    title = _tr("Auto Analyze (Mega Drive)")
+    project = getattr(win, "project", None)
+    s = ((getattr(project, "extra", {}) or {}).get("retro") or {}) if project is not None else {}
+    if s.get("system") != "genesis":
+        QMessageBox.information(win, title, _tr("Open a Mega Drive project first."))
+        return None
+    folder = Path(project.folder)
+    rom = folder / s.get("original", "")
+    if not rom.is_file():
+        rom = folder / s.get("output", "")
+    if not rom.is_file():
+        QMessageBox.information(win, title, _tr("Build the project first (F5)."))
+        return None
+    from .. import progress
+
+    def work(r):
+        def report(done, total, text):
+            r.check()
+            r.update(done, total, text=_tr(text))
+        from ..retro.emu.genesis_discover import discover, save
+        found = discover(rom, folder / s.get("main", "main.asm"), progress=report)
+        return found, save(found, folder)
+
+    try:
+        found, new_names = progress.run_blocking(win, title, work, cancellable=True)
+    except progress.Cancelled:
+        return None
+    except (OSError, ValueError, ImportError) as e:
+        QMessageBox.warning(win, title, str(e))
+        return None
+    for line in found.notes:
+        win.log(f"[analyze] {line}")
+    if new_names and ask and s.get("disassembly"):      # rewrites main.asm: only when the user agrees
+        redisassemble_folder(win, folder, ask=True)
+    return found
 
 
 def _extract_pictures(folder: Path, rom: Path, report) -> str:
@@ -908,6 +973,10 @@ def install(win) -> None:
     a.setStatusTip("Show the code of a ROM you own (including Mega Drive 68000) with addresses and bytes")
     a.triggered.connect(lambda: make_listing(win))
     win.a_retro_listing = a
+    a = m.addAction("Auto Analyze (Mega Drive)")
+    a.setStatusTip("Find the game's variables, main routines and level loading by patterns and experiments")
+    a.triggered.connect(lambda: auto_analyze(win))
+    win.a_retro_analyze = a
     a = m.addAction("Extract Graphics (Mega Drive)")
     a.setStatusTip("Run the Mega Drive project's ROM and save its screens, tiles and levels as pictures")
     a.triggered.connect(lambda: extract_graphics(win))
