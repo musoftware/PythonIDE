@@ -55,6 +55,19 @@ if genesis.available():
     check("the project gets the pictures of the running ROM",
           pictures or len(sys.argv) < 2, w.output.toPlainText()[-600:])
     check("Tools > Retro > Extract Graphics is there", getattr(w, "a_retro_graphics", None) is not None)
+
+    def texts(item):
+        yield item.text(0)
+        for i in range(item.childCount()):
+            yield from texts(item.child(i))
+    shown = [t for i in range(w.solution.topLevelItemCount()) for t in texts(w.solution.topLevelItem(i))]
+    check("the pictures are in Solution Explorer", not pictures or "Pictures" in shown, shown)
+    import subprocess
+    window = WORK / "player.png"
+    r = subprocess.run([sys.executable, "-m", "radide.retro.emu.genesis_player", str(ROM),
+                        "--frames", "400", "--shot", str(window)], cwd=str(HERE.parents[3]), capture_output=True,
+                       text=True, timeout=200)
+    check("the player window runs the ROM", r.returncode == 0 and window.is_file(), r.stderr[-600:])
 qh.shot(w, "md_project")
 count = w.tabs.count()
 w.open_any_file(ROM)

@@ -24,6 +24,15 @@ def run_rom(path, system_id: str, log=print, emulator: str | None = None):
     *emulator*: the project's choice (project.radproj ``retro.emulator``); when it cannot start, the first
     available emulator is used. Returns an object with ``alive()`` / ``stop()`` / ``wait()`` or None."""
     sysd = SYSTEMS[system_id]
+    if system_id == "genesis":
+        from ..emu import genesis
+        if genesis.available():
+            log("Playing on RAD IDE's Mega Drive window (pictures and pad, no sound). Arrows, Z X C = A B C, "
+                "Enter = Start.")
+            return _Proc(subprocess.Popen([sys.executable, "-m", "radide.retro.emu.genesis_player", str(path)],
+                                          cwd=str(Path(path).parent)))
+        log("To play a Mega Drive ROM here install the 68000 core: pip install machine68k")
+        return None
     if sysd.emu_system:
         try:
             from ..emu import run_rom as emu_run

@@ -573,10 +573,43 @@ def _add_hint_nodes(win) -> None:
                             "(double-click: open; right-click: re-disassemble, import labels)"))
         n.setIcon(0, win.style().standardIcon(win.style().StandardPixmap.SP_FileDialogInfoView))
         it.insertChild(0, n)
+        if s.get("system") == "genesis":
+            _add_picture_nodes(win, it, key, Path(project.folder) / "graphics")
+
+
+def _add_picture_nodes(win, project_item, key, folder: Path) -> None:
+    """Pictures > Levels / Screens / Tiles: what Extract Graphics wrote into <project>/graphics."""
+    from PyQt6.QtWidgets import QTreeWidgetItem
+    from .solution_ui import PROJECT_ROLE
+    groups = [(title, sorted((folder / sub).glob("*.png"))) for sub, title in
+              (("levels", "Levels"), ("screens", "Screens"), ("tiles", "Tiles"))]
+    loose = sorted(folder.glob("*.png"))
+    if not loose and not any(files for _t, files in groups):
+        return
+    role = Qt.ItemDataRole.UserRole
+
+    def node(parent, text, path, icon):
+        n = QTreeWidgetItem(parent, [text])
+        n.setData(0, role, ("retro_picture", str(path)))
+        n.setData(0, PROJECT_ROLE, key)
+        n.setIcon(0, win.style().standardIcon(icon))
+        return n
+    sp = win.style().StandardPixmap
+    top = node(project_item, _tr("Pictures"), folder, sp.SP_DirIcon)
+    for title, files in groups:
+        if files:
+            group = node(top, f"{_tr(title)} ({len(files)})", files[0].parent, sp.SP_DirIcon)
+            for p in files:
+                node(group, p.name, p, sp.SP_FileIcon)
+    for p in loose:
+        node(top, p.name, p, sp.SP_FileIcon)
+    top.setExpanded(True)
 
 
 def _tree_dclick(win, item, _col) -> None:
     data = item.data(0, Qt.ItemDataRole.UserRole)
+    if data and data[0] == "retro_picture" and Path(data[1]).is_file():
+        win.open_any_file(Path(data[1]))
     if data and data[0] == "retro_hints":
         win.open_any_file(Path(data[1]))
 
@@ -741,6 +774,7 @@ def extract_graphics(win) -> str | None:
         QMessageBox.warning(win, title, str(e))
         return None
     win.log(line)
+    win._fill_solution()
     return line
 
 

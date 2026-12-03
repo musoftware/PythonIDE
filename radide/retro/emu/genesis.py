@@ -42,6 +42,7 @@ class Vdp:
         self.vblank = False
         self.line = 0
         self.dma_bytes = 0
+        self._rows: dict[int, tuple] = {}
 
     # ------------------------------------------------------------ ports
     def status(self) -> int:
@@ -151,6 +152,22 @@ class Vdp:
         v = b & 15 if x & 1 else b >> 4
         return v + ((entry >> 13) & 3) * 16 if v else 0
 
+    def _row(self, entry: int, line: int) -> tuple:
+        """The 8 colour numbers of one line of the tile named by *entry* (cached while a picture is drawn)."""
+        key = ((entry & 0x7FFF) << 3) | line
+        row = self._rows.get(key)
+        if row is None:
+            at = ((entry & 0x7FF) * 32 + (7 - line if entry & 0x1000 else line) * 4) & 0xFFFF
+            high = ((entry >> 13) & 3) * 16
+            px = []
+            for b in self.vram[at:at + 4]:
+                px.append((b >> 4) + high if b >> 4 else 0)
+                px.append((b & 15) + high if b & 15 else 0)
+            if entry & 0x0800:
+                px.reverse()
+            row = self._rows[key] = tuple(px)
+        return row
+
     def _plane(self, base: int, which: int, y: int, out: list, priority: list) -> None:
         sizes = {0: 32, 1: 64, 2: 64, 3: 128}
         wide, high = sizes[self.reg[16] & 3], sizes[(self.reg[16] >> 4) & 3]
@@ -159,15 +176,21 @@ class Vdp:
         row = 0 if mode == 0 else (y & ~7) if mode == 2 else y
         hscroll = self._word(table + row * 4 + which * 2) & 0x3FF
         per_column = self.reg[11] & 4
-        for x in range(self.width):
+        width = self.width
+        x = 0
+        while x < width:
             vscroll = self.vsram[((x // 16) * 2 + which) % 40] if per_column else self.vsram[which]
             px = (x - hscroll) % (wide * 8)
             py = (y + vscroll) % (high * 8)
-            entry = self._word(base + ((py // 8) * wide + px // 8) * 2)
-            v = self._pixel(entry, px & 7, py & 7)
-            if v and (entry >> 15) >= priority[x]:
-                out[x] = v
-                priority[x] = entry >> 15
+            entry = self._word(base + ((py >> 3) * wide + (px >> 3)) * 2)
+            skip = px & 7
+            n = min(8 - skip, width - x, 16 - (x & 15) if per_column else 8)
+            level = entry >> 15
+            for i, v in enumerate(self._row(entry, py & 7)[skip:skip + n], x):
+                if v and level >= priority[i]:
+                    out[i] = v
+                    priority[i] = level
+            x += n
 
     def _sprites(self, y: int, out: list, priority: list) -> None:
         h40 = self.width == 320
@@ -205,6 +228,7 @@ class Vdp:
         from PIL import Image
         pal = self.palette()
         back = self.reg[7] & 63
+        self._rows = {}
         img = Image.new("RGB", (self.width, VISIBLE), pal[back])
         if not self.reg[1] & 0x40:
             return img
