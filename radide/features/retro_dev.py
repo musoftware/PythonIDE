@@ -621,6 +621,44 @@ def rebuild_check(win) -> None:
     QMessageBox.information(win, _tr("Rebuild Check"), msg)
 
 
+# ============================================================================ listing
+def make_listing(win, rom: str = "", out: str = ""):
+    """Disassemble a ROM (68000, 6502, Z80, SM83) into a listing and open it; no assembler is needed."""
+    title = _tr("Disassemble ROM to Listing")
+    if not rom:
+        rom, _ = QFileDialog.getOpenFileName(win, title, "", "ROM / program files (*.bin *.md *.gen *.a26 *.nes "
+                                             "*.gb *.gbc *.prg *.tap);;All files (*)")
+        if not rom:
+            return None
+    if not out:
+        out, _ = QFileDialog.getSaveFileName(win, title, str(Path(rom).with_suffix(".lst")),
+                                             "Listing (*.lst);;All files (*)")
+        if not out:
+            return None
+    from .. import progress
+
+    def work(r):
+        from ..retro.dev.fromrom import write_listing
+
+        def report(done, total, text):
+            r.check()
+            r.update(done, total, text=_tr(text))
+        return write_listing(rom, out, progress=report)
+
+    try:
+        dis = progress.run_blocking(win, title, work, cancellable=True)
+    except progress.Cancelled:
+        return None
+    except (OSError, ValueError) as e:
+        QMessageBox.warning(win, title, str(e))
+        return None
+    st = dis.stats()
+    win.log(f"[disassembly] {Path(out).name}: {st['instructions']} instructions, {st['code_bytes']} code bytes, "
+            f"{st['data_bytes']} data bytes")
+    win.open_any_file(Path(out))
+    return dis
+
+
 # ============================================================================ toolchains dialog
 class RetroToolchainsDialog(QDialog):
     def __init__(self, win):
@@ -709,6 +747,10 @@ def install(win) -> None:
     a.setStatusTip("Turn a ROM you own (2600, NES, Game Boy, C64, ZX) into a project that rebuilds byte-identical")
     a.triggered.connect(lambda: show_disassemble(win))
     win.a_retro_disassemble = a
+    a = m.addAction("Disassemble ROM to Listing...")
+    a.setStatusTip("Show the code of a ROM you own (including Mega Drive 68000) with addresses and bytes")
+    a.triggered.connect(lambda: make_listing(win))
+    win.a_retro_listing = a
     m.addAction("Re-disassemble with Hints").triggered.connect(lambda: redisassemble(win))
     m.addAction("Rebuild Check (compare with the original)").triggered.connect(lambda: rebuild_check(win))
     m.addAction("Import Labels into Hints...").triggered.connect(lambda: import_labels_dialog(win))

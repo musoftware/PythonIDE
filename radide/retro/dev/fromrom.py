@@ -150,6 +150,9 @@ def create_project(rom, folder, name: str | None = None, system: str | None = No
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     img = romfmt.load(rom, system, base, entry)
+    if img.system == "genesis":
+        raise ValueError("Mega Drive ROMs have no assembler in RAD IDE yet: use 'Disassemble ROM to Listing' "
+                         "(68000) and edit the bytes in the hex editor")
     if img.system == "6502":
         raise ValueError("raw 6502 binaries: choose Atari 2600 (2K/4K ROM), NES (.nes) or C64 (.prg)")
     sysd = _system_for(img)
@@ -222,6 +225,81 @@ def redisassemble(folder, log=print) -> Result:
     if main.is_file():
         shutil.copy2(main, main.with_suffix(main.suffix + ".bak"))
     return create_project(src, folder, project.name, d.get("system"), d.get("base"), d.get("entry"), log=log)
+
+
+# ============================================================================ listing (no assembler needed)
+def write_listing(rom, out, system: str | None = None, progress=None) -> disasm.Disassembly:
+    """Disassemble *rom* into a read-only listing *out*: file offset, CPU address, bytes, instruction.
+
+    ``<rom name>.hints.json`` next to *out* is read when it exists. ``progress(done, total, text)`` is called
+    from time to time and may raise to cancel (nothing is written then)."""
+    img = romfmt.load(rom, system)
+    out = Path(out)
+    total = len(img.data)
+    report = progress or (lambda *_a: None)
+    hints = Hints.load(out.parent / f"{img.name}.hints.json")
+    dis = disasm.analyze(img.segments, img.cpu, img.system, hints,
+                         progress=lambda n: report(min(n, total), total, "Tracing code"))
+    offsets = {id(s): pos for s, pos in romfmt.segment_file_offsets(img)}
+    copies = {s.copy_of[0]: s for s in img.segments if s.copy_of}
+    aw = 6 if dis.wide else 4
+    lines = [f"; {img.title}: {img.file_name} - listing made by RAD IDE ({img.cpu})",
+             f"; SHA-1 {img.sha1}"]
+    lines += [f";   {k}: {v}" for k, v in img.info.items() if not k.startswith("_") and k != "SHA-1"]
+    st = dis.stats()
+    lines += [f"; {st['instructions']} instructions, {st['code_bytes']} code bytes; the rest is shown as data",
+              "; columns: file offset, CPU address, bytes, instruction", ""]
+    equ = dis.render_equates(img.dialect)
+    if equ:
+        lines += [equ, ""]
+    for seg in img.segments:
+        if not seg.trace:
+            continue
+        pos = offsets.get(id(seg), 0)
+        if seg.copy_of:
+            pos = seg.copy_of[0]
+        lines.append(f"; ======== {seg.name} (file offset ${pos:06X})")
+        skip_to = 0
+        data_run: list[tuple[int, str]] = []
+
+        def flush():
+            for i in range(0, len(data_run), 16):
+                chunk = data_run[i:i + 16]
+                addr = chunk[0][0]
+                values = bytes(int(h, 16) for _a, h in chunk)
+                text = "".join(chr(b) if 32 <= b < 127 else "." for b in values)
+                directive = "dc.b" if dis.wide else "db"
+                lines.append(f"{pos + addr - seg.base:06X}  {addr:0{aw}X}  {directive} "
+                             f"{','.join(f'${b:02X}' for b in values)}".ljust(96) + f"; {text}")
+            data_run.clear()
+
+        for addr, raw, text, kind in dis.listing(seg):
+            off = addr - seg.base
+            if off < skip_to:
+                continue
+            moved = copies.get(off) if seg is img.segments[0] else None
+            if moved is not None and kind == "data":
+                flush()
+                skip_to = off + moved.copy_of[1]
+                lines.append(f"; ${off:06X}-${skip_to - 1:06X} runs from ${moved.base:06X}: see {moved.name} below")
+                continue
+            label = dis.labels.get((id(seg), off))
+            comment = dis.hints.comments.get(addr)
+            if label or comment or kind == "code":
+                flush()
+            if comment:
+                lines.append(f"; {comment}")
+            if label:
+                lines.append(f"{label}:")
+            if kind == "code":
+                lines.append(f"{pos + off:06X}  {addr:0{aw}X}  {raw:<30}  {text}")
+            else:
+                data_run.append((addr, raw))
+            if not off & 0x3FFF:
+                report(pos + off, total, "Writing the listing")
+        flush()
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return dis
 
 
 # ============================================================================ hints editing (editor / hex view)

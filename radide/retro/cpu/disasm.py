@@ -30,6 +30,7 @@ byte-identical.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +49,7 @@ class Segment:
     trace: bool = True                          # False = pure data (iNES header, CHR ROM)
     fixed: bool = True                          # labels of this segment can be used from the other segments
     prefix: str = ""                            # label prefix ("B1_" for bank 1 ...)
+    copy_of: tuple | None = None                # 68000: (offset in the first segment, length) copied to RAM
 
     @property
     def end(self) -> int:
@@ -77,6 +79,7 @@ class Hints:
     jump_tables: list = field(default_factory=list)     # [(start, end inclusive, "word" | "rts", hi start | None)]
     auto_tables: bool = True                            # find the RTS / JMP (indirect) dispatch idioms
     bank_labels: dict = field(default_factory=dict)     # (bank, addr) -> name  ("bank:addr" keys in hints.json)
+    copies: list = field(default_factory=list)          # 68000: [(ROM offset, run address, length)]
 
     @classmethod
     def load(cls, path) -> "Hints":
@@ -107,9 +110,16 @@ class Hints:
                     labels[h(k)] = str(v)
             except ValueError:
                 continue
+        copies = []
+        for c in d.get("copies", []) or []:
+            try:
+                copies.append((h(c[0]), h(c[1]), h(c[2])))
+            except (IndexError, TypeError, ValueError):
+                continue
         return cls([h(a) for a in d.get("code", [])], [(h(a), h(b)) for a, b in d.get("data", [])],
                    labels, {h(k): str(v) for k, v in d.get("comments", {}).items()}, bool(d.get("undocumented")),
-                   tables, bool(d.get("auto_tables", True)), bank_labels)
+                   tables, bool(d.get("auto_tables", True)), bank_labels,
+                   copies)
 
     def is_data(self, addr: int) -> bool:
         if any(a <= addr <= b for a, b in self.data):
@@ -125,8 +135,9 @@ DIALECTS = {
     "ca65": {"byte": ".byte", "word": ".word", "equ": "{n} = {v}", "label": "{n}:", "force16": "{m} a:"},
     "rgbds": {"byte": "db", "word": "dw", "equ": "DEF {n} EQU {v}", "label": "{n}:", "force16": ""},
     "sjasmplus": {"byte": "db", "word": "dw", "equ": "{n} EQU {v}", "label": "{n}:", "force16": ""},
+    "asm68k": {"byte": "dc.b", "word": "dc.w", "long": "dc.l", "equ": "{n} equ {v}", "label": "{n}:", "force16": ""},
 }
-DIALECT_CPU = {"dasm": "6502", "ca65": "6502", "rgbds": "sm83", "sjasmplus": "z80"}
+DIALECT_CPU = {"dasm": "6502", "ca65": "6502", "rgbds": "sm83", "sjasmplus": "z80", "asm68k": "68000"}
 
 
 def hex8(v: int) -> str:
@@ -137,8 +148,16 @@ def hex16(v: int) -> str:
     return f"${v & 0xFFFF:04X}"
 
 
+class Cancelled(Exception):
+    """Raised by a ``progress`` callback to stop a long analysis."""
+
+
 class Disassembly:
-    def __init__(self, segments: list[Segment], cpu: str, system: str = "", hints: Hints | None = None):
+    def __init__(self, segments: list[Segment], cpu: str, system: str = "", hints: Hints | None = None,
+                 progress=None):
+        self.progress = progress                       # progress(bytes traced as code)
+        self.wide = cpu == "68000"                     # 24 / 32-bit addresses, big-endian long vectors
+        self.vector_size = 4 if self.wide else 2
         self.segments = segments
         self.cpu = cpu
         self.system = system
@@ -156,6 +175,24 @@ class Disassembly:
         self.tables: list[dict] = []           # {"seg", "addr", "hi", "kind", "count", "site", "how"}
         self._sites: set = set()
 
+    # ------------------------------------------------------------------ CPU width
+    def addr_text(self, v: int) -> str:
+        if not self.wide:
+            return hex16(v)
+        return f"${v & 0xFFFFFFFF:06X}"
+
+    def value_text(self, v: int) -> str:
+        if v < 0x100:
+            return hex8(v)
+        return self.addr_text(v)
+
+    def vector_value(self, seg: Segment, off: int) -> int | None:
+        """The address stored in the vector at *off*, None when it does not fit in the segment."""
+        n = self.vector_size
+        if off + n > len(seg.data):
+            return None
+        return int.from_bytes(seg.data[off:off + n], "big" if self.wide else "little")
+
     # ------------------------------------------------------------------ tracing
     def _trace(self, seg: Segment, start: int, undocumented: bool) -> None:
         code, owner = self.code[id(seg)], self.owner[id(seg)]
@@ -167,7 +204,7 @@ class Disassembly:
                 if off in code:
                     break
                 if off in owner:                         # lands inside another instruction
-                    self.conflicts.append(f"{seg.name}: jump into the middle of an instruction at {hex16(addr)}")
+                    self.conflicts.append(f"{seg.name}: jump into the middle of an instruction at {self.addr_text(addr)}")
                     break
                 if (id(seg), off) in self.table_words:   # runs into a jump table found earlier
                     break
@@ -178,9 +215,14 @@ class Disassembly:
                 if ins is None:
                     break
                 if any((off + i) in owner or (off + i) in code for i in range(1, ins.size)):
-                    self.conflicts.append(f"{seg.name}: overlapping instructions at {hex16(cpu_addr)}")
+                    self.conflicts.append(f"{seg.name}: overlapping instructions at {self.addr_text(cpu_addr)}")
                     break
                 code[off] = ins
+                if self.progress is not None:
+                    self._traced += ins.size
+                    if self._traced >= self._next_report:
+                        self._next_report = self._traced + 4096
+                        self.progress(self._traced)
                 for i in range(ins.size):
                     owner[off + i] = off
                 if ins.target is not None and ins.kind in ("jump", "branch", "call"):
@@ -204,19 +246,24 @@ class Disassembly:
     def run(self, undocumented: bool | None = None) -> "Disassembly":
         undoc = self.hints.undocumented if undocumented is None else undocumented
         self._pending: list[tuple[Segment, int]] = []
+        self._traced, self._next_report = 0, 4096
         for seg in self.segments:
             if not seg.trace:
                 continue
             starts = [a for a, _n in seg.entries]
             for vaddr, _name in seg.vectors:
                 off = seg.exact(vaddr)
-                if off is not None and off + 1 < len(seg.data):
-                    starts.append(seg.data[off] | (seg.data[off + 1] << 8))
+                value = self.vector_value(seg, off) if off is not None else None
+                if value is not None:
+                    starts.append(value)
             starts += [a for a in self.hints.code if seg.exact(a) is not None]
             for a in starts:
                 self._trace(seg, a, undoc)
         self._drain(undoc)
-        self._hint_tables(undoc)
+        if self.wide:
+            self._follow_68000(undoc)
+        if not self.wide:                               # jump table hints are 16-bit little-endian
+            self._hint_tables(undoc)
         if self.hints.auto_tables and self.cpu == "6502":
             for _round in range(64):                    # new code can hold more dispatchers
                 if not self._find_jump_tables(undoc):
@@ -228,6 +275,74 @@ class Disassembly:
         while self._pending:
             s2, a = self._pending.pop()
             self._trace(s2, a, undoc)
+
+    # ------------------------------------------------------------------ 68000: code in RAM, branch tables
+    def _add_copy(self, source: int, run_at: int, length: int, undoc: bool) -> bool:
+        """The program runs the bytes of the first segment at *source* from *run_at* (copied to RAM)."""
+        rom = self.segments[0]
+        data = rom.data[source:source + length] if source >= 0 and length > 0 else b""
+        if len(data) < 2 or run_at & 1 or any(run_at < s.end and s.base < run_at + len(data) for s in self.segments):
+            return False
+        seg = Segment(f"RAM_{run_at:06X}", run_at, data, copy_of=(source, len(data)))
+        self.segments.append(seg)
+        self.code[id(seg)], self.owner[id(seg)] = {}, {}
+        seg.entries = [(a, "") for a in [run_at] + self.hints.code if seg.exact(a) is not None]
+        for a, _name in seg.entries:
+            self._trace(seg, a, undoc)
+        self._drain(undoc)
+        return True
+
+    def _copy_loop(self, seg: Segment, off: int, ins: Instr):
+        """``lea src,aS / lea $FFxxxx,aD / move.w #n,dN / move.l (aS)+,(aD)+ / dbf dN`` -> (src, dst, bytes)."""
+        m = re.fullmatch(r"\((a\d)\)\+,\((a\d)\)\+", ins.operand)
+        if not m or ins.mnemonic not in ("move.w", "move.l"):
+            return None
+        loop = self.code[id(seg)].get(off + ins.size)
+        if loop is None or loop.mnemonic != "dbf" or loop.target != ins.addr:
+            return None
+        src = dst = count = None
+        for _o, p in self._window(seg, off, 6):
+            reg = p.operand.rsplit(",", 1)[-1]
+            if p.mnemonic == "lea" and reg == m.group(1) and src is None:
+                src = p.target
+            elif p.mnemonic == "lea" and reg == m.group(2) and dst is None:
+                dst = p.target
+            elif reg == loop.operand.split(",")[0] and p.mnemonic in ("move.w", "moveq") and count is None:
+                n = re.match(r"#\$([0-9A-F]+),", p.operand)
+                count = int(n.group(1), 16) if n else None
+        if src is None or dst is None or count is None or dst & 0xFF0000 != 0xFF0000:
+            return None
+        return src, dst & 0xFFFFFF, ((count & 0xFFFF) + 1) * (4 if ins.mnemonic == "move.l" else 2)
+
+    def _branch_table(self, seg: Segment, ins: Instr, undoc: bool) -> None:
+        """``jmp / jsr table(pc,dN.w)`` followed by a row of ``bra.w``: every entry is code."""
+        off = seg.exact(ins.target)
+        if off is None or off & 1:
+            return
+        while off + 4 <= len(seg.data) and seg.data[off:off + 2] == b"\x60\x00":
+            self._trace(seg, seg.base + off, undoc)
+            off += 4
+        self._drain(undoc)
+
+    def _follow_68000(self, undoc: bool) -> None:
+        for source, run_at, length in self.hints.copies:
+            self._add_copy(source, run_at, length, undoc)
+        seen: set = set()
+        found = True
+        while found:
+            found = False
+            for seg in list(self.segments):
+                for off, ins in sorted(self.code[id(seg)].items()):
+                    if (id(seg), off) in seen:
+                        continue
+                    seen.add((id(seg), off))
+                    found = True
+                    if ins.mnemonic in ("jmp", "jsr") and "(pc," in ins.operand:
+                        self._branch_table(seg, ins, undoc)
+                    elif self.hints.auto_tables:
+                        copy = self._copy_loop(seg, off, ins)
+                        if copy:
+                            self._add_copy(*copy, undoc)
 
     # ------------------------------------------------------------------ jump tables
     def _prev_ins(self, seg: Segment, off: int):
@@ -387,6 +502,8 @@ class Disassembly:
 
     # ------------------------------------------------------------------ labels
     def _label_name(self, seg: Segment, addr: int) -> str:
+        if self.wide:
+            return f"{seg.prefix}L{addr:06X}"
         return f"{seg.prefix}L{addr & 0xFFFF:04X}"
 
     def _line_start(self, seg: Segment, off: int) -> bool:
@@ -416,9 +533,9 @@ class Disassembly:
                     add(seg, off, seg.prefix + name if name else self._label_name(seg, addr))
             for vaddr, vname in seg.vectors:
                 off = seg.exact(vaddr)
-                if off is None or off + 1 >= len(seg.data):
+                target = self.vector_value(seg, off) if off is not None else None
+                if target is None:
                     continue
-                target = seg.data[off] | (seg.data[off + 1] << 8)
                 toff = seg.exact(target)
                 if toff is not None and self._line_start(seg, toff) and toff in self.code[id(seg)]:
                     add(seg, toff, seg.prefix + vname)
@@ -439,6 +556,13 @@ class Disassembly:
                 if toff is not None and self._line_start(s2, toff) and toff in self.code[id(s2)]:
                     add(s2, toff, self._label_name(s2, target))
         rw_names: dict[tuple[int, str], str] = {}
+        if self.system:                                      # second operand of a 68000 instruction: hardware
+            for seg in self.segments:
+                for ins in self.code[id(seg)].values():
+                    reg = hwregs.lookup(self.system, ins.target2, "w") if ins.target2 is not None else None
+                    if reg is not None:
+                        self.equates[reg.name] = reg.addr
+                        self.equate_docs[reg.name] = reg.text
         for seg in self.segments:
             for off, ins in sorted(self.code[id(seg)].items()):
                 if ins.target is None or "{t}" not in ins.operand:
@@ -501,8 +625,12 @@ class Disassembly:
     def operand(self, seg: Segment, off: int, ins: Instr, dialect: str) -> str:
         ref = self.refs.get((id(seg), off))
         t = ins.target
-        if "{t}" not in ins.operand:
-            return ins.operand
+        text = ins.operand
+        if "{u}" in text:
+            reg = hwregs.lookup(self.system, ins.target2, "w") if self.system else None
+            text = text.replace("{u}", reg.name if reg is not None else self.addr_text(ins.target2))
+        if "{t}" not in text:
+            return text
         if ref is not None:
             value = ref[0]
         elif t is None:
@@ -510,8 +638,8 @@ class Disassembly:
         elif ins.width == "zp":
             value = hex8(t)
         else:
-            value = hex16(t)
-        return ins.operand.replace("{t}", value)
+            value = self.addr_text(t)
+        return text.replace("{t}", value)
 
     def mnemonic(self, seg: Segment, off: int, ins: Instr, dialect: str) -> tuple[str, str]:
         """(mnemonic text, operand text) with the 16-bit forcing of the 6502 dialects."""
@@ -541,7 +669,7 @@ class Disassembly:
         d = DIALECTS[dialect]
         out = []
         for name, v in sorted(self.equates.items(), key=lambda kv: (kv[1], kv[0])):
-            val = hex8(v) if v < 0x100 else hex16(v)
+            val = self.value_text(v)
             doc = self.equate_docs.get(name, "")
             out.append(d["equ"].format(n=name, v=val) + (f"    ; {doc}" if doc else ""))
         return "\n".join(out)
@@ -553,6 +681,10 @@ class Disassembly:
         lines: list[str] = []
         data = seg.data
         n = len(data)
+        if self.wide:
+            per_line = max(per_line, 16)
+        aw = 6 if self.wide else 4
+        vsize = self.vector_size
         vec_at = {seg.exact(a): name for a, name in seg.vectors if seg.exact(a) is not None}
         off = 0
         pending: list[int] = []
@@ -567,7 +699,7 @@ class Disassembly:
                 addr = seg.base + pend_start + i
                 txt = ",".join(hex8(b) for b in chunk)
                 asc = "".join(chr(b) if 32 <= b < 127 and chr(b) not in "\\;" else "." for b in chunk)
-                lines.append(f"{indent}{d['byte']} {txt}".ljust(48) + (f"; {addr:04X} {asc}" if address_comments
+                lines.append(f"{indent}{d['byte']} {txt}".ljust(48) + (f"; {addr:0{aw}X} {asc}" if address_comments
                                                                        else ""))
             pending = []
 
@@ -582,16 +714,18 @@ class Disassembly:
                 lines.append(f"; {comment}")
             if label:
                 lines.append(d["label"].format(n=label))
-            if off in vec_at and off + 1 < n and off + 1 not in code and not any(
-                    (id(seg), off + 1) == k for k in self.labels):
-                v = data[off] | (data[off + 1] << 8)
+            if off in vec_at and off + vsize <= n and not any(
+                    off + i in code or (id(seg), off + i) in self.labels for i in range(1, vsize)):
+                v = self.vector_value(seg, off)
                 name = None
                 for s2 in self._segments_for(seg, v):
                     toff = s2.exact(v)
                     if toff is not None:
                         name = self.labels.get((id(s2), toff))
-                lines.append(f"{indent}{d['word']} {name or hex16(v)}".ljust(48) + f"; {addr:04X} {vec_at[off]} vector")
-                off += 2
+                directive = d["long"] if self.wide else d["word"]
+                lines.append(f"{indent}{directive} {name or self.addr_text(v)}".ljust(48) +
+                             f"; {addr:0{aw}X} {vec_at[off]} vector")
+                off += vsize
                 continue
             if tw is not None:
                 part, target, m1 = tw
@@ -613,11 +747,11 @@ class Disassembly:
                 if self.needs_bytes(ins, dialect):
                     txt = ",".join(hex8(b) for b in ins.raw)
                     lines.append(f"{indent}{d['byte']} {txt}".ljust(48) +
-                                 f"; {addr:04X} {self.instruction_text(seg, off, ins, dialect)}"
+                                 f"; {addr:0{aw}X} {self.instruction_text(seg, off, ins, dialect)}"
                                  + (" (undocumented)" if ins.undocumented else ""))
                 else:
                     m, opnd = self.mnemonic(seg, off, ins, dialect)
-                    lines.append(f"{indent}{m} {opnd}".rstrip().ljust(48) + (f"; {addr:04X}" if address_comments
+                    lines.append(f"{indent}{m} {opnd}".rstrip().ljust(48) + (f"; {addr:0{aw}X}" if address_comments
                                                                             else ""))
                 off += ins.size
                 continue
@@ -648,7 +782,8 @@ class Disassembly:
                              self.instruction_text(seg, off, ins, ""), "code"))
                 off += ins.size
             else:
-                rows.append((addr, f"{seg.data[off]:02X}", f"db {hex8(seg.data[off])}", "data"))
+                directive = "dc.b" if self.wide else "db"
+                rows.append((addr, f"{seg.data[off]:02X}", f"{directive} {hex8(seg.data[off])}", "data"))
                 off += 1
         return rows
 
@@ -662,5 +797,5 @@ class Disassembly:
 
 
 def analyze(segments: list[Segment], cpu: str, system: str = "", hints: Hints | None = None,
-            undocumented: bool | None = None) -> Disassembly:
-    return Disassembly(segments, cpu, system, hints).run(undocumented)
+            undocumented: bool | None = None, progress=None) -> Disassembly:
+    return Disassembly(segments, cpu, system, hints, progress).run(undocumented)

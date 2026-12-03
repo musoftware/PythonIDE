@@ -261,7 +261,30 @@ ZX_PORTS = {0xFE: "ULA port $FE - out: border colour (bits 0-2), MIC (bit 3), sp
             0x1F: "Kempston joystick port $1F - bits: right, left, down, up, fire (1 = pressed)",
             0xFD: "AY sound chip on the 128K: $FFFD register select, $BFFD data; $7FFD memory paging"}
 
-REGS: dict[str, list[Reg]] = {"atari2600": ATARI2600, "nes": NES, "gameboy": GAMEBOY, "c64": C64, "zx": ZX}
+GENESIS = _mk([
+    (0xA00000, "Z80_RAM", "Z80 sound CPU RAM (8K) as seen from the 68000."),
+    (0xA04000, "YM2612_A0", "YM2612 FM chip: address port, part I."),
+    (0xA04001, "YM2612_D0", "YM2612 FM chip: data port, part I."),
+    (0xA04002, "YM2612_A1", "YM2612 FM chip: address port, part II."),
+    (0xA04003, "YM2612_D1", "YM2612 FM chip: data port, part II."),
+    (0xA10001, "IO_VERSION", "Hardware version: region, video standard."),
+    (0xA10003, "IO_DATA1", "Controller port 1 data."),
+    (0xA10005, "IO_DATA2", "Controller port 2 data."),
+    (0xA10007, "IO_DATA3", "Expansion port data."),
+    (0xA10009, "IO_CTRL1", "Controller port 1 direction."),
+    (0xA1000B, "IO_CTRL2", "Controller port 2 direction."),
+    (0xA1000D, "IO_CTRL3", "Expansion port direction."),
+    (0xA11100, "Z80_BUSREQ", "Request / release the Z80 bus."),
+    (0xA11200, "Z80_RESET", "Z80 reset line."),
+    (0xA130F1, "SRAM_CTRL", "Map the cartridge save RAM."),
+    (0xA14000, "TMSS_SEGA", "Write 'SEGA' here to unlock the VDP on later consoles."),
+    (0xC00000, "VDP_DATA", "VDP data port."),
+    (0xC00004, "VDP_CTRL", "VDP control / status port."),
+    (0xC00008, "VDP_HVCOUNTER", "VDP H / V counter."),
+    (0xC00011, "PSG_PORT", "PSG sound chip."),
+])
+
+REGS: dict[str, list[Reg]] = {"genesis": GENESIS, "atari2600": ATARI2600, "nes": NES, "gameboy": GAMEBOY, "c64": C64, "zx": ZX}
 
 # zero-page RAM that gets "ram_XX" names in a disassembly (system -> (first, last))
 ZP_RAM = {"atari2600": (0x80, 0xFF)}

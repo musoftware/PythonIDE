@@ -3,10 +3,12 @@
 * ``m6502``  - MOS 6502 / 6507 / 2A03 (Atari 2600 / 7800 / 8-bit, NES, C64), with the NMOS undocumented opcodes
 * ``sm83``   - Sharp SM83 (Game Boy / Game Boy Color)
 * ``z80``    - Zilog Z80 (ZX Spectrum, MSX, Master System), CB / ED / DD / FD / DDCB / FDCB prefixes
+* ``m68k``   - Motorola 68000 (Sega Genesis / Mega Drive)
 * ``hwregs`` - hardware register names + descriptions (TIA / RIOT, PPU / APU, GB I/O, VIC-II / SID / CIA, ZX ports)
 * ``disasm`` - code / data separation by recursive tracing, labels, comments and re-assemblable source for DASM,
   ca65, RGBDS and sjasmplus
-* ``romfmt`` - ROM / program file formats (2600 .bin, iNES .nes, Game Boy .gb, C64 .prg, ZX .tap / raw .bin)
+* ``romfmt`` - ROM / program file formats (2600 .bin, iNES .nes, Game Boy .gb, C64 .prg, ZX .tap / raw .bin,
+  Genesis .bin / .md / .gen)
 
 Every table here was typed from the public CPU data sheets / programming manuals; the descriptions are our own.
 """
@@ -31,13 +33,14 @@ class Instr:
     #   "abs16" = a 16-bit absolute that must not shrink to zero page, "zp" = zero page, "" = no constraint
     width: str = ""
     mode: str = ""             # CPU-specific addressing mode name (6502: "abs", "zpx", ...)
+    target2: int | None = None # a second referred address, "{u}" in operand (68000 memory to memory)
 
     @property
     def is_flow_end(self) -> bool:
         return self.kind in ("jump", "jumpind", "return", "stop")
 
 
-CPUS = ("6502", "sm83", "z80")
+CPUS = ("6502", "sm83", "z80", "68000")
 
 
 def decoder(cpu: str):
@@ -51,4 +54,7 @@ def decoder(cpu: str):
     if cpu == "z80":
         from . import z80
         return z80
+    if cpu == "68000":
+        from . import m68k
+        return m68k
     raise KeyError(cpu)

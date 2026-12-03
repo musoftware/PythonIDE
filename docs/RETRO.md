@@ -444,6 +444,18 @@ GBDK-2020 (C for the Game Boy) is not offered yet.
   $C000, CHR ROM -> `chr.bin`), Game Boy (ROM0 + ROMX banks, header / checksums shown), C64 `.prg`, ZX `.tap`
   (CODE blocks + the BASIC loader's USR address) or raw code with a load address.
 
+### Disassemble ROM to Listing (Tools > Retro > Retro Development)
+
+Writes a read-only listing (file offset, CPU address, bytes, instruction) of a ROM you own and opens it; no
+assembler is needed. This is the way to read **Sega Mega Drive / Genesis** code (68000, `radide/retro/cpu/m68k.py`):
+code is traced from the exception vectors at `$000004-$0000FF`, VDP / I/O ports get names. Code that the program copies to RAM (a `lea / lea / move (aN)+ / dbf` loop) is listed at its RAM
+address with the original file offsets, and `bra.w` tables behind `jsr table(pc,d0.w)` are followed. Other
+copies can be given as `"copies": [["020000", "FF0000", "C000"]]` (file offset, run address, length). Code reached
+only through other tables or registers stays data: put `{"code": ["012340"], "labels": {"012340": "Name"}}` into
+`<rom name>.hints.json` next to the listing and run the command again. Edit the bytes in the hex editor at the
+listing's file offset, then use ROM Workbench > Fix Checksum. There is no 68000 assembler / rebuildable project
+yet, and interleaved `.smd` files are not read.
+
 ### Disassemble ROM into Project (Tools > Retro > Retro Development)
 
 Choose a ROM / program file you own, the system (or let the IDE detect it), an optional load address / entry

@@ -6,6 +6,7 @@
     gameboy     .gb .gbc               bank 0 at $0000 (entry $0100, interrupt vectors), banks 1.. at $4000
     c64         .prg                   2-byte load address + program (BASIC "SYS nnnn" stub -> entry point)
     zx          .tap / raw .bin        TAP CODE blocks at their start address (raw: the address you give)
+    genesis     .bin .md .gen          one segment at $000000, 68000 exception vectors as entry points
     6502 / z80  raw .bin               one segment at the address you give
 
 ``load(path, system=None, base=None)`` -> ``RomImage``. ``detect(path, data)`` guesses the system.
@@ -20,7 +21,8 @@ from .disasm import Segment
 
 SYSTEMS = {"atari2600": ("Atari 2600", "6502", "dasm"), "nes": ("NES / Famicom", "6502", "ca65"),
            "gameboy": ("Game Boy", "sm83", "rgbds"), "c64": ("Commodore 64", "6502", "ca65"),
-           "zx": ("ZX Spectrum", "z80", "sjasmplus"), "6502": ("Raw 6502 binary", "6502", "ca65"),
+           "zx": ("ZX Spectrum", "z80", "sjasmplus"),
+           "genesis": ("Sega Genesis / Mega Drive", "68000", "asm68k"), "6502": ("Raw 6502 binary", "6502", "ca65"),
            "z80": ("Raw Z80 binary", "z80", "sjasmplus")}
 
 
@@ -48,6 +50,8 @@ class RomImage:
 
 def detect(path, data: bytes) -> str:
     ext = Path(str(path)).suffix.lower()
+    if ext in (".gen", ".smd") or b"SEGA" in data[0x100:0x105]:
+        return "genesis"
     if data[:4] == b"NES\x1a" or ext == ".nes":
         return "nes"
     if ext in (".gb", ".gbc", ".sgb") or (len(data) >= 0x150 and data[0x104:0x108] == bytes([0xCE, 0xED, 0x66, 0x66])):
@@ -69,7 +73,7 @@ def load(path, system: str | None = None, base: int | None = None, entry: int | 
     p = Path(str(path))
     data = p.read_bytes()
     system = system or detect(p, data)
-    fn = {"atari2600": _atari2600, "nes": _nes, "gameboy": _gameboy, "c64": _c64, "zx": _zx}.get(system)
+    fn = {"atari2600": _atari2600, "nes": _nes, "gameboy": _gameboy, "c64": _c64, "zx": _zx, "genesis": _genesis}.get(system)
     if fn is None:
         cpu = "z80" if system == "z80" else "6502"
         b = 0x8000 if base is None else base
@@ -86,6 +90,44 @@ def load(path, system: str | None = None, base: int | None = None, entry: int | 
     if img.compare is None:
         img.compare = (0, len(data))
     return img
+
+
+# ---------------------------------------------------------------------------------------------- Genesis
+GENESIS_VECTORS = {1: "Reset", 2: "BusError", 3: "AddressError", 4: "IllegalInstruction", 5: "ZeroDivide",
+                   6: "ChkTrap", 7: "TrapvTrap", 8: "PrivilegeViolation", 9: "Trace", 10: "LineA", 11: "LineF",
+                   24: "SpuriousInterrupt", 26: "ExternalInterrupt", 28: "HBlankInterrupt",
+                   30: "VBlankInterrupt"}
+
+
+def _genesis(data: bytes) -> RomImage:
+    if len(data) < 0x200:
+        raise ValueError("too small for a Mega Drive ROM")
+    if b"SEGA" not in data[0x100:0x105]:
+        raise ValueError("no SEGA header at $100 (an interleaved .smd file must be converted to .bin first)")
+    vectors, names = [], {}
+    for i in range(1, 64):
+        target = int.from_bytes(data[i * 4:i * 4 + 4], "big")
+        if 0x200 <= target < len(data) and not target & 1:
+            default = f"Trap{i - 32}" if 32 <= i < 48 else f"Vector{i}"
+            names.setdefault(target, GENESIS_VECTORS.get(i, default))     # shared handlers keep the first name
+            vectors.append((i * 4, names[target]))
+    seg = Segment("ROM", 0, data, vectors=vectors)
+
+    def text(a, b):
+        return " ".join(data[a:b].decode("shift_jis", "replace").split())
+
+    stored = int.from_bytes(data[0x18E:0x190], "big")
+    calc = genesis_checksum(data)
+    info = {"Console": text(0x100, 0x110), "Domestic name": text(0x120, 0x150),
+            "Overseas name": text(0x150, 0x180), "Serial": text(0x180, 0x18E),
+            "Checksum": f"${stored:04X} ({'OK' if stored == calc else f'should be ${calc:04X}'})",
+            "Entry": f"${int.from_bytes(data[4:8], 'big'):06X}"}
+    return RomImage("genesis", "68000", "asm68k", [seg], data, info)
+
+
+def genesis_checksum(data: bytes) -> int:
+    from ..rom.detect import genesis_checksum as checksum
+    return checksum(data)
 
 
 # ---------------------------------------------------------------------------------------------- file offsets

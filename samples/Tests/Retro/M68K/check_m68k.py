@@ -1,0 +1,150 @@
+"""68000 disassembler - pure tests (no Qt): hand-assembled bytes, every opcode against capstone (skipped when
+capstone is missing), tracing and the listing of a synthetic Mega Drive ROM written here (no commercial ROM).
+
+    python samples/Tests/Retro/M68K/check_m68k.py          (exit code = failures)
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT))
+
+from radide.retro.cpu import m68k, romfmt  # noqa: E402
+from radide.retro.dev.fromrom import write_listing  # noqa: E402
+
+FAILS: list[str] = []
+
+
+def check(name, cond, detail=""):
+    if not cond:
+        FAILS.append(name)
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(detail)[:400]}]"))
+
+
+def text(hexbytes: str, addr: int = 0x1000):
+    ins = m68k.decode(bytes.fromhex(hexbytes), 0, addr)
+    if ins is None:
+        return None
+    t = ins.operand
+    for mark, v in (("{t}", ins.target), ("{u}", ins.target2)):
+        if v is not None:
+            t = t.replace(mark, f"${v:X}")
+    return f"{ins.mnemonic} {t}".strip(), ins.size
+
+
+CASES = [
+    ("4E71", "nop"), ("4E75", "rts"), ("70FF", "moveq #-$1,d0"), ("303C1234", "move.w #$1234,d0"),
+    ("2F00", "move.l d0,-(sp)"), ("207C00FF0000", "movea.l #$FF0000,a0"),
+    ("33FC800400C00004", "move.w #$8004,($C00004).l"), ("31C08000", "move.w d0,($FFFF8000).w"),
+    ("23F90000020000FF0000", "move.l ($200).l,($FF0000).l"), ("41FA0010", "lea $1012(pc),a0"),
+    ("303B0006", "move.w $1008(pc,d0.w),d0"), ("48E7FFFE", "movem.l d0-d7/a0-a6,-(sp)"),
+    ("4CDF7FFF", "movem.l (sp)+,d0-d7/a0-a6"), ("60FE", "bra.s $1000"), ("61000100", "bsr.w $1102"),
+    ("51C8FFFE", "dbf d0,$1000"), ("4EB900000200", "jsr ($200).l"), ("4ED0", "jmp (a0)"),
+    ("5240", "addq.w #1,d0"), ("0C4000FF", "cmpi.w #$FF,d0"), ("08390000 00A10001", "btst.b #0,($A10001).l"),
+    ("E348", "lsl.w #1,d0"), ("E0D0", "asr.w (a0)"), ("C141", "exg d0,d1"), ("D381", "addx.l d1,d1"),
+    ("B308", "cmpm.b (a0)+,(a1)+"), ("46FC2700", "move.w #$2700,sr"), ("007C0700", "ori.w #$700,sr"),
+    ("4E56FFF8", "link a6,#-$8"), ("4A39 00A1000D", "tst.b ($A1000D).l"), ("0188 0004", "movep.w d0,$4(a0)"), ("01C80004", "movep.l d0,$4(a0)"),
+]
+
+
+def test_cases():
+    for hexbytes, want in CASES:
+        b = bytes.fromhex(hexbytes.replace(" ", ""))
+        got = text(b.hex())
+        check(f"{hexbytes} = {want}", got == (want, len(b)), got)
+    check("odd address / illegal / truncated are rejected",
+          text("4E71", 0x1001) is None and text("A000") is None and text("303C") is None and text("6001") is None)
+
+
+def test_capstone():
+    try:
+        import capstone as cs
+    except ImportError:
+        print("SKIP every opcode against capstone (not installed)")
+        return
+    md = cs.Cs(cs.CS_ARCH_M68K, cs.CS_MODE_M68K_000)
+    tail = bytes.fromhex("0004") * 6
+    extra, sizes = [], []
+    for op in range(65536):
+        code = op.to_bytes(2, "big") + tail
+        a = m68k.decode(code, 0, 0x1000)
+        if a is None:
+            continue
+        c = next(md.disasm(code, 0x1000, 1), None)
+        if c is None or c.mnemonic.startswith("dc."):
+            extra.append(hex(op))
+        elif c.size != a.size and not (a.mnemonic == "sbcd" or (a.mnemonic == "btst.b" and "#$4" in a.operand)):
+            sizes.append((hex(op), a.mnemonic, a.size, c.size))     # (the two exceptions are capstone's bugs)
+    check("no opcode decodes that capstone rejects", not extra, extra[:10])
+    check("instruction sizes match capstone", not sizes, sizes[:10])
+
+
+def synthetic_rom() -> bytes:
+    rom = bytearray(0x400)
+    for i in range(1, 64):
+        rom[i * 4:i * 4 + 4] = (0x200).to_bytes(4, "big")
+    rom[0x78:0x7C] = (0x220).to_bytes(4, "big")                       # vertical blank
+    rom[0x100:0x110] = b"SEGA MEGA DRIVE "
+    code = bytes.fromhex("33FC800400C00004" "4EB900000230" "60FE")    # VDP write, jsr, loop
+    rom[0x200:0x200 + len(code)] = code
+    rom[0x220:0x222] = bytes.fromhex("4E73")
+    rom[0x230:0x232] = bytes.fromhex("4E75")
+    return bytes(rom)
+
+
+def test_ram_code():
+    rom = bytearray(synthetic_rom()[:0x200]) + bytearray(0x200)
+    loader = bytes.fromhex("41F900000300" "43F900FF0000" "303C0007" "22D8" "51C8FFFC" "4EF900FF0000")
+    rom[0x200:0x200 + len(loader)] = loader
+    rom[0x220:0x222] = bytes.fromhex("4E73")
+    # at $FF0000: jsr table(pc,d0.w) / rts, then two bra.w entries and their two routines
+    moved = bytes.fromhex("4EBB0004" "4E75" "60000008" "60000006" "4E75" "4E75")
+    rom[0x300:0x300 + len(moved)] = moved
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-ram-"))
+    src = work / "ram.bin"
+    src.write_bytes(bytes(rom))
+    dis = write_listing(src, work / "ram.lst")
+    out = (work / "ram.lst").read_text(encoding="utf-8")
+    check("a copy-to-RAM loop is followed", "RAM_FF0000 (file offset $000300)" in out and "see RAM_FF0000" in out,
+          out)
+    check("bra.w tables behind jsr d8(pc,Xn) are followed", out.count("bra.w") == 2, out)
+    check("RAM code keeps the file offset", "000300  FF0000" in out and not dis.conflicts, out)
+
+
+def test_rom():
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-"))
+    src = work / "synthetic.bin"
+    src.write_bytes(synthetic_rom())
+    img = romfmt.load(src)
+    check("a SEGA header is detected as Mega Drive", img.system == "genesis" and img.cpu == "68000", img.system)
+    dis = write_listing(src, work / "synthetic.lst")
+    out = (work / "synthetic.lst").read_text(encoding="utf-8")
+    check("code is traced from the vectors and calls", dis.stats()["instructions"] == 5, dis.stats())
+    check("labels and VDP names", "Reset:" in out and "VBlankInterrupt:" in out and "(VDP_CTRL).l" in out
+          and "jsr (L000230).l" in out, out[:1500])
+    (work / "synthetic.hints.json").write_text('{"code": ["240"], "labels": {"240": "Extra"}}', encoding="utf-8")
+    data = bytearray(synthetic_rom())
+    data[0x240:0x242] = bytes.fromhex("4E75")
+    src.write_bytes(bytes(data))
+    write_listing(src, work / "synthetic.lst")
+    check("hints add code", "Extra:\n000240  000240  4E 75" in (work / "synthetic.lst").read_text(encoding="utf-8"))
+
+    def cancel(*_a):
+        raise KeyboardInterrupt
+    try:
+        write_listing(src, work / "cancelled.lst", progress=cancel)
+    except KeyboardInterrupt:
+        pass
+    check("cancel writes nothing", not (work / "cancelled.lst").exists())
+
+
+if __name__ == "__main__":
+    test_cases()
+    test_capstone()
+    test_rom()
+    test_ram_code()
+    print(f"{len(FAILS)} failure(s)")
+    raise SystemExit(len(FAILS))
