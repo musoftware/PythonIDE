@@ -33,7 +33,7 @@ def main():
         g = dlg.langs.topLevelItem(i)
         groups[g.text(0)] = [g.child(j).text(0) for j in range(g.childCount())]
     retro = groups.get("Retro Games", [])
-    check("New Project: Retro Games group with 5 systems", len(retro) == 5 and any("2600" in x for x in retro) and
+    check("New Project: Retro Games group with 6 systems", len(retro) == 6 and any("2600" in x for x in retro) and
           any("ZX" in x for x in retro), groups.keys())
     dlg.show()
     pump(0.5)
@@ -112,7 +112,7 @@ def main():
     t.show()
     pump(0.3)
     rows = [t.table.item(i, 0).text() for i in range(t.table.rowCount())]
-    check("Retro Toolchains dialog lists DASM / cc65 / RGBDS / sjasmplus", len(rows) == 5 and
+    check("Retro Toolchains dialog lists DASM / cc65 / RGBDS / sjasmplus / clownassembler", len(rows) == 6 and
           any("DASM" in r for r in rows))
     shot(t, "retro_dev_toolchains")
     t.close()

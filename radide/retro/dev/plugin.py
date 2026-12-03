@@ -43,7 +43,7 @@ class RetroPluginBase(RetroIntel, LanguagePlugin):
     @property
     def tool_names(self) -> list[str]:
         return {"dasm": ["dasm"], "ca65": ["ca65", "ld65", "cl65"], "rgbds": ["rgbasm", "rgblink", "rgbfix"],
-                "sjasmplus": ["sjasmplus"]}[self.dialect]
+                "sjasmplus": ["sjasmplus"], "asm68k": ["clownassembler_asm68k"]}[self.dialect]
 
     # ------------------------------------------------------------ New Project
     def project_templates(self) -> list[tuple[str, str, str, str]]:
@@ -85,7 +85,8 @@ class RetroPluginBase(RetroIntel, LanguagePlugin):
     def module_template(self, name: str) -> str:
         inc = {"dasm": f'include "{name}{self.code_ext}"', "ca65": '(ca65 assembles every .s file; .import / '
                '.export share labels)', "rgbds": f'INCLUDE "{name}{self.code_ext}" (or let rgblink link it)',
-               "sjasmplus": f'INCLUDE "{name}{self.code_ext}"'}[self.dialect]
+               "sjasmplus": f'INCLUDE "{name}{self.code_ext}"',
+               "asm68k": f'include "{name}{self.code_ext}"'}[self.dialect]
         return f"; {name}{self.code_ext} - {inc}\n"
 
     def find_handler(self, code: str, name: str) -> int:

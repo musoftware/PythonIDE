@@ -24,8 +24,8 @@ RESULTS: list[tuple[str, str]] = []
 OFFLINE = "--offline" in sys.argv
 WORK = Path(tempfile.mkdtemp(prefix="radide-retro-tpl-"))
 NEEDS = {"retro-atari2600": "dasm", "retro-nes": "ca65", "retro-gameboy": "rgbasm", "retro-c64": "ca65",
-         "retro-zx": "sjasmplus"}
-MISTAKE = {"dasm": ("        ldq #1\n", None), "ca65": ("        ldq #1\n", None), "rgbds": ("        ld q, 1\n", None),
+         "retro-zx": "sjasmplus", "retro-genesis": "clownassembler_asm68k"}
+MISTAKE = {"asm68k": ("        bogus d0\n", None), "dasm": ("        ldq #1\n", None), "ca65": ("        ldq #1\n", None), "rgbds": ("        ld q, 1\n", None),
            "sjasmplus": ("        ld q,1\n", None), "c": ("int broken = ;\n", None)}
 
 
@@ -54,6 +54,11 @@ def output_checks(tid: str, out: Path) -> None:
               (data[0x14E] << 8 | data[0x14F]) == gb_global_checksum(data))
     elif tid.startswith("c64"):
         check(f"{tid}: PRG loads at $0801 with SYS line", data[:2] == b"\x01\x08" and b"\x9e" in data[2:16], data[:16])
+    elif tid == "genesis_colour":
+        from radide.retro.rom.detect import genesis_checksum
+        check("Mega Drive template: SEGA header, reset vector, header checksum", data[0x100:0x104] == b"SEGA" and
+              int.from_bytes(data[4:8], "big") == 0x200 and
+              int.from_bytes(data[0x18E:0x190], "big") == genesis_checksum(data), data[:16])
     elif tid == "zx_asm":
         from radide.retro.cpu.romfmt import tap_blocks
         bl = tap_blocks(data)

@@ -659,6 +659,17 @@ class Disassembly:
             return True
         if self.cpu == "z80" and ins.mnemonic == "nop" and ins.size > 1:
             return True
+        if self.cpu == "68000":
+            base, _, size = ins.mnemonic.partition(".")
+            # "add #n,d0" in the <ea>,Dn encoding: an assembler writes the addi form instead
+            if base in ("add", "sub", "and", "or", "cmp") and ins.operand.startswith("#") and \
+                    ins.raw[0] >> 4 in (8, 9, 0xB, 0xC, 0xD):
+                return True
+            # a byte immediate with a non zero high byte is written back as zero
+            immediate = (base in ("ori", "andi", "subi", "addi", "eori", "cmpi", "move") and
+                         ins.operand.startswith("#")) or (base == "btst" and ",#" in ins.operand)
+            if size == "b" and immediate and ins.raw[2]:
+                return True
         return False
 
     def instruction_text(self, seg: Segment, off: int, ins: Instr, dialect: str = "") -> str:
@@ -675,7 +686,7 @@ class Disassembly:
         return "\n".join(out)
 
     def render_segment(self, seg: Segment, dialect: str, indent: str = "        ", per_line: int = 8,
-                       address_comments: bool = True) -> str:
+                       address_comments: bool = True, first: int = 0, last: int | None = None) -> str:
         d = DIALECTS[dialect]
         code = self.code[id(seg)]
         lines: list[str] = []
@@ -686,7 +697,9 @@ class Disassembly:
         aw = 6 if self.wide else 4
         vsize = self.vector_size
         vec_at = {seg.exact(a): name for a, name in seg.vectors if seg.exact(a) is not None}
-        off = 0
+        off = first
+        if last is not None:
+            n = min(n, last)
         pending: list[int] = []
         pend_start = 0
 

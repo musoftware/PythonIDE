@@ -41,7 +41,8 @@ def settings_for(project) -> dict:
     s.setdefault("lang", "asm")
     s.setdefault("output", f"{project.name}{sysd.rom_ext}")
     if not s.get("main"):
-        exts = {"dasm": (".asm",), "ca65": (".s", ".c"), "rgbds": (".asm",), "sjasmplus": (".asm",)}[sysd.dialect]
+        exts = {"dasm": (".asm",), "ca65": (".s", ".c"), "rgbds": (".asm",), "sjasmplus": (".asm",),
+                "asm68k": (".asm",)}[sysd.dialect]
         mods = [m for m in getattr(project, "modules", []) if Path(m).suffix.lower() in exts]
         s["main"] = mods[0] if mods else ("main.c" if s["lang"] == "c" else "main" + exts[0])
     return s
@@ -108,7 +109,7 @@ class Builder:
         ok = False
         try:
             fn = {"atari2600": self._dasm, "nes": self._cc65, "c64": self._cc65, "gameboy": self._rgbds,
-                  "zx": self._sjasm}[self.system.id]
+                  "zx": self._sjasm, "genesis": self._asm68k}[self.system.id]
             ok = self._prebuild() and fn()
         except RuntimeError as e:
             self.output.append(f"error: {e}")
@@ -221,6 +222,23 @@ class Builder:
             if self.run(fix + [self.s["output"]]) != 0:
                 return False
         return self.out_path.is_file()
+
+    def _asm68k(self) -> bool:
+        asm = self.tool("clownassembler_asm68k")
+        out = self.out_path
+        out.unlink(missing_ok=True)
+        rc = self.run([asm, "/p", f"{self.s['main']},{self.s['output']}"])
+        if rc != 0 or not out.is_file():
+            return False
+        if self.s.get("fix"):                      # the Mega Drive header checksum at $18E
+            from ..rom.detect import genesis_checksum
+            data = bytearray(out.read_bytes())
+            if len(data) >= 0x200:
+                value = genesis_checksum(data)
+                data[0x18E:0x190] = value.to_bytes(2, "big")
+                out.write_bytes(bytes(data))
+                self.log(f"Header checksum: ${value:04X}")
+        return True
 
     def _sjasm(self) -> bool:
         sj = self.tool("sjasmplus")

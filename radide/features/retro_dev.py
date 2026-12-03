@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import re
+import shutil
 import threading
 from pathlib import Path
 
@@ -122,7 +124,8 @@ class DisassembleDialog(QDialog):
 
     SYSTEM_ITEMS = [("", "Detect from the file"), ("atari2600", "Atari 2600 (.bin / .a26)"),
                     ("nes", "NES (.nes)"), ("gameboy", "Game Boy (.gb / .gbc)"), ("c64", "Commodore 64 (.prg)"),
-                    ("zx", "ZX Spectrum (.tap, or raw code + load address)")]
+                    ("zx", "ZX Spectrum (.tap, or raw code + load address)"),
+                    ("genesis", "Sega Mega Drive (.bin / .md / .gen)")]
 
     def __init__(self, win, rom: str = ""):
         super().__init__(win)
@@ -192,8 +195,8 @@ class DisassembleDialog(QDialog):
             self._suggest_folder()
 
     def browse(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, _tr("ROM file"), "", "ROM / program files (*.bin *.a26 *.nes *.gb "
-                                           "*.gbc *.prg *.tap);;All files (*)")
+        f, _ = QFileDialog.getOpenFileName(self, _tr("ROM file"), "", "ROM / program files (*.bin *.md *.gen *.a26 "
+                                           "*.nes *.gb *.gbc *.prg *.tap);;All files (*)")
         if f:
             self.rom.setText(f)
             self._suggest_folder()
@@ -619,6 +622,69 @@ def rebuild_check(win) -> None:
     msg = (_tr("Byte-identical to the original ROM.") if same.get("same") else
            f"{_tr('Different from the original ROM')}: {same.get('reason', '')}")
     QMessageBox.information(win, _tr("Rebuild Check"), msg)
+
+
+# ============================================================================ Mega Drive: ROM -> project
+def is_mega_drive_rom(path) -> bool:
+    """A .bin / .md / .gen file with the SEGA header that is not already part of a project."""
+    p = Path(path)
+    if p.suffix.lower() not in (".bin", ".md", ".gen") or not p.is_file() or p.stat().st_size > 16 << 20:
+        return False
+    try:
+        with open(p, "rb") as f:
+            head = f.read(0x200)
+    except OSError:
+        return False
+    if len(head) < 0x200 or b"SEGA" not in head[0x100:0x105]:
+        return False
+    return not any((d / "project.radproj").is_file() for d in list(p.resolve().parents)[:3])
+
+
+def rom_project_name(path) -> str:
+    words = re.findall(r"[A-Za-z0-9]+", Path(path).stem)
+    name = "".join(w[:1].upper() + w[1:] for w in words)[:40] or "Game"
+    return name if name[0].isalpha() else "Game" + name
+
+
+def project_from_rom(win, rom, ask: bool = True) -> Path | None:
+    """Opening a Mega Drive ROM: make (once) a project beside it - main.asm that rebuilds the ROM byte for
+    byte, game.c to read, the header - and open it. None = the user said no / cancelled / it failed."""
+    rom = Path(rom).resolve()
+    title = _tr("Mega Drive ROM")
+    name = rom_project_name(rom)
+    folder = rom.parent / f"{name}_project"
+    if (folder / "project.radproj").is_file():
+        win.open_project(folder)
+        return folder
+    if folder.exists() and any(folder.iterdir()):
+        QMessageBox.warning(win, title, f"{_tr('The project folder already exists and is not empty')}:\n{folder}")
+        return None
+    if ask and QMessageBox.question(
+            win, title, f"{_tr('Make a project from this ROM? (No = open it in the hex editor)')}\n\n{folder}") != \
+            QMessageBox.StandardButton.Yes:
+        return None
+    from .. import progress
+
+    def work(r):                                        # worker thread
+        from ..retro.dev.fromrom import create_project
+
+        def report(done, total, text):
+            r.check()
+            r.update(done, total, text=_tr(text))
+        return create_project(rom, folder, name, "genesis", log=r.log, progress=report)
+
+    try:
+        res = progress.run_blocking(win, title, work, cancellable=True, show_log=True)
+    except progress.Cancelled:
+        shutil.rmtree(folder, ignore_errors=True)
+        return None
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        shutil.rmtree(folder, ignore_errors=True)
+        QMessageBox.warning(win, title, f"{_tr('Could not disassemble')}: {e}")
+        return None
+    win.log(res.summary())
+    win.open_project(folder)
+    return folder
 
 
 # ============================================================================ listing

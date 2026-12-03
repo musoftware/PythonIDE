@@ -73,6 +73,11 @@ class RomFeature:
         return wants_hex(path)
 
     def open_document(self, path: Path):
+        from .retro_dev import is_mega_drive_rom, project_from_rom
+        if is_mega_drive_rom(path):                     # a whole project, unless the user says no
+            folder = project_from_rom(self.win, path)
+            if folder is not None:
+                return getattr(self.win.tabs, "currentWidget")()
         return self.open_hex(path)
 
     def has_modified_documents(self) -> bool:

@@ -124,6 +124,27 @@ def render_source(img: romfmt.RomImage, dis: disasm.Disassembly, sysd) -> tuple[
                 out.append(f'\nSECTION "ROM Bank ${s.bank:03X}", ROMX[$4000], BANK[{s.bank}]')
             out.append(dis.render_segment(s, d))
         return "\n".join(out) + "\n", extra
+    if img.system == "genesis":
+        if eq:
+            out.append("; ---- hardware ports used by the program\n" + eq + "\n")
+        out.append("        org 0")
+        rom = img.segments[0]
+        at = 0
+        for s in sorted((s for s in img.segments if s.copy_of), key=lambda s: s.copy_of[0]):
+            start, length = s.copy_of
+            if start < at:                              # overlapping copy: its bytes are already written
+                continue
+            inside = sorted((off, name) for (sid, off), name in dis.labels.items()
+                            if sid == id(rom) and start <= off < start + length)
+            out.append(dis.render_segment(rom, d, first=at, last=start))
+            out += [f"{name} equ ${off:X}" for off, name in inside]
+            out.append(f"\n; ======== ${start:06X}-${start + length - 1:06X}: copied to RAM, runs at ${s.base:06X}\n"
+                       f"        obj ${s.base:X}")
+            out.append(dis.render_segment(s, d))
+            out.append("        objend\n")
+            at = start + length
+        out.append(dis.render_segment(rom, d, first=at))
+        return "\n".join(out) + "\n", extra
     # zx / z80
     if eq:
         out.append("; ---- ROM routines and system variables used by the program\n" + eq + "\n")
@@ -133,8 +154,9 @@ def render_source(img: romfmt.RomImage, dis: disasm.Disassembly, sysd) -> tuple[
     return "\n".join(out) + "\n", extra
 
 
-def disassemble(img: romfmt.RomImage, hints: Hints | None = None, undocumented: bool | None = None):
-    return disasm.analyze(img.segments, img.cpu, img.system, hints, undocumented)
+def disassemble(img: romfmt.RomImage, hints: Hints | None = None, undocumented: bool | None = None,
+                progress=None):
+    return disasm.analyze(img.segments, img.cpu, img.system, hints, undocumented, progress)
 
 
 def _system_for(img: romfmt.RomImage):
@@ -144,23 +166,24 @@ def _system_for(img: romfmt.RomImage):
 
 def create_project(rom, folder, name: str | None = None, system: str | None = None, base: int | None = None,
                    entry: int | None = None, undocumented: bool = False, build: bool = True, log=print,
-                   hints: Hints | None = None) -> Result:
+                   hints: Hints | None = None, progress=None) -> Result:
     from ...model import Project
     rom = Path(rom)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     img = romfmt.load(rom, system, base, entry)
-    if img.system == "genesis":
-        raise ValueError("Mega Drive ROMs have no assembler in RAD IDE yet: use 'Disassemble ROM to Listing' "
-                         "(68000) and edit the bytes in the hex editor")
     if img.system == "6502":
         raise ValueError("raw 6502 binaries: choose Atari 2600 (2K/4K ROM), NES (.nes) or C64 (.prg)")
     sysd = _system_for(img)
     name = name or rom.stem
     hints = hints or Hints.load(folder / "hints.json")
-    dis = disassemble(img, hints, undocumented or hints.undocumented)
+    report = progress or (lambda *_a: None)
+    total = len(img.data)
+    dis = disassemble(img, hints, undocumented or hints.undocumented,
+                      lambda n: report(min(n, total), total, "Tracing code"))
+    report(0, 0, "Writing the project files")
     src, extra = render_source(img, dis, sysd)
-    ext = {"dasm": ".asm", "ca65": ".s", "rgbds": ".asm", "sjasmplus": ".asm"}[sysd.dialect]
+    ext = {"dasm": ".asm", "ca65": ".s", "rgbds": ".asm", "sjasmplus": ".asm", "asm68k": ".asm"}[sysd.dialect]
     main = "main" + ext
     (folder / main).write_text(src, encoding="utf-8")
     for fname, text in extra.items():
@@ -195,11 +218,20 @@ def create_project(rom, folder, name: str | None = None, system: str | None = No
     elif img.compare and img.compare != (0, len(img.data)):
         settings["compare"] = list(img.compare)
     mods = [main] + list(extra)
+    if sysd.id == "genesis":
+        from ..cpu.m68k_c import translate
+        (folder / "game.c").write_text(translate(dis, report), encoding="utf-8")
+        (folder / "rom_info.txt").write_text("".join(f"{k}: {v}\n" for k, v in img.info.items()), encoding="utf-8")
+        mods += ["game.c", "rom_info.txt"]
+        # keep the header checksum right after edits (only when the original's was right: the rebuild must match)
+        settings["fix"] = str(img.info.get("Checksum", "")).endswith("(OK)")
     project = Project(folder, name, sysd.plugin, [], Path(main).stem, mods)
     project.extra["retro"] = settings
     project.save()
     if not (folder / ".gitignore").exists():
-        (folder / ".gitignore").write_text("_build/\n*.o\n", encoding="utf-8")
+        ignored = "_build/\n*.o\n" + ("rom/\n*.bin\n" if sysd.id == "genesis" else "")
+        (folder / ".gitignore").write_text(ignored, encoding="utf-8")
+    report(0, 0, "Rebuilding and comparing with the original")
     res = Result(folder, project, img, dis, main)
     if build:
         from .build import Builder

@@ -1017,7 +1017,46 @@ frames:
 """
 
 
+_GENESIS_MAIN = r"""; {name} - Sega Mega Drive program (68000, asm68k syntax): the screen turns green.
+        org 0
+        dc.l $FFFE00,Start
+        dcb.l 62,Trap
+        dc.b "SEGA MEGA DRIVE "
+        dc.b "(C)RADIDE 2026  "
+        dcb.b 96,$20
+        dc.b "GM 00000000-00"
+        dc.w 0                          ; checksum, filled in by the build
+        dc.b "J               "
+        dc.l 0,$3FFF,$FF0000,$FFFFFF
+        dcb.b 64,$20
+        dc.b "JUE             "
+
+Start:
+        move.w #$2700,sr
+        move.b ($A10001).l,d0
+        andi.b #$F,d0
+        beq.s Unlocked
+        move.l #$53454741,($A14000).l   ; "SEGA": unlock the video chip
+Unlocked:
+        move.w ($C00004).l,d0
+        move.w #$8004,($C00004).l
+        move.w #$8144,($C00004).l       ; display on
+        move.w #$8F02,($C00004).l       ; auto increment 2
+        move.l #$C0000000,($C00004).l   ; write colour 0
+        move.w #$00E0,($C00000).l       ; green
+Forever:
+        bra.s Forever
+Trap:
+        rte
+"""
+
 TEMPLATES: dict[str, list[Template]] = {
+    "retro-genesis": [
+        Template("genesis_colour", "Mega Drive Program (asm68k)",
+                 "A minimal Mega Drive ROM with its header: the screen turns green. Built with clownassembler.",
+                 "SP_MediaPlay", [("main.asm", _GENESIS_MAIN)],
+                 {"system": "genesis", "lang": "asm", "main": "main.asm", "fix": True}, ["main.asm"]),
+    ],
     "retro-atari2600": [
         Template("a2600_kernel", "Atari 2600 Game (DASM)",
                  "A complete NTSC frame kernel: VSYNC / VBLANK / 192 lines / overscan with the RIOT timer, a "

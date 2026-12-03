@@ -444,6 +444,22 @@ GBDK-2020 (C for the Game Boy) is not offered yet.
   $C000, CHR ROM -> `chr.bin`), Game Boy (ROM0 + ROMX banks, header / checksums shown), C64 `.prg`, ZX `.tap`
   (CODE blocks + the BASIC loader's USR address) or raw code with a load address.
 
+### Mega Drive: open a ROM, get a project
+
+File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) offers a project in
+`<name>_project` beside it (also: Disassemble ROM into Project):
+
+* `main.asm` - 68000 source (asm68k syntax) that **rebuilds the ROM byte for byte**; F5 builds it and says
+  whether it still matches. Code copied to RAM is written between `obj $FFxxxx` and `objend`. The header
+  checksum is fixed after each build (when the original's was right).
+* `game.c` - the traced code as simple ANSI C, one function per routine. A reading aid only (`FLAG()`, `ASM()`
+  and `CALL()` mark what has no simple form); changes to it do not change the game.
+* `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
+
+Graphics, levels and sound are **not** extracted: each game stores them its own way. The assembler is
+clownassembler (AGPL-3.0, an external program), compiled with GCC from pinned commits of its official sources on
+the first build. There is no Mega Drive emulator in the IDE.
+
 ### Disassemble ROM to Listing (Tools > Retro > Retro Development)
 
 Writes a read-only listing (file offset, CPU address, bytes, instruction) of a ROM you own and opens it; no

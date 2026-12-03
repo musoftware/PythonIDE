@@ -16,6 +16,8 @@ from pathlib import Path
 from ..cpu import hwregs
 
 DIRECTIVES = {
+    "asm68k": """org obj objend equ set dc.b dc.w dc.l ds.b ds.w ds.l dcb.b dcb.w even cnop include incbin
+        macro endm if else endif rept endr""".split(),
     "dasm": """processor org rorg seg seg.u include incbin incdir equ set byte word long .byte .word .long dc dc.b
         dc.w dc.l ds ds.b ds.w hex align subroutine mac macro endm if ifconst ifnconst else endif eif repeat repend
         echo err list end""".split(),
@@ -33,7 +35,7 @@ DIRECTIVES = {
 }
 
 REGISTERS = {"6502": ["a", "x", "y"], "sm83": None, "z80": None}
-SYSTEM_OF_DIALECT = {"dasm": "atari2600", "rgbds": "gameboy", "sjasmplus": "zx"}
+SYSTEM_OF_DIALECT = {"asm68k": "genesis", "dasm": "atari2600", "rgbds": "gameboy", "sjasmplus": "zx"}
 SOURCE_EXT = (".asm", ".s", ".inc", ".h", ".a", ".z80", ".a65", ".i")
 
 
@@ -75,6 +77,7 @@ class Symbol:
 
 
 _LABEL_RX = {
+    "asm68k": re.compile(r"^(\.?@?[A-Za-z_][\w.]*):"),
     "dasm": re.compile(r"^([A-Za-z_][\w.]*):?(?=\s|$)"),
     "ca65": re.compile(r"^\s*([A-Za-z_@][\w@]*):"),
     "rgbds": re.compile(r"^\s*(\.?[A-Za-z_][\w.]*)::?"),

@@ -82,6 +82,39 @@ def test_capstone():
     check("instruction sizes match capstone", not sizes, sizes[:10])
 
 
+def test_project():
+    """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
+    import os
+    import subprocess
+    from radide.deploy.native.win32_c import find_tool
+    from radide.retro.dev import toolchain
+    from radide.retro.dev.fromrom import create_project
+    if not toolchain.find("clownassembler_asm68k"):
+        print("SKIP project round trip (clownassembler is not installed)")
+        return
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-prj-"))
+    rom = bytearray(synthetic_rom()) + bytearray(0x400)
+    # every encoding an assembler would write differently, then a copy-to-RAM loop
+    code = bytes.fromhex("D07C0001" "B07C0002" "103CFF05" "0600FF01" "41F900000600" "43F900FF0000" "303C0003"
+                         "22D8" "51C8FFFC" "4EF900FF0000")
+    rom[4:8] = (0x240).to_bytes(4, "big")                           # reset
+    rom[0x240:0x240 + len(code)] = code
+    rom[0x220:0x222] = bytes.fromhex("4E73")
+    rom[0x600:0x606] = bytes.fromhex("5240" "60FC" "4E75")
+    (work / "t.bin").write_bytes(bytes(rom))
+    res = create_project(work / "t.bin", work / "p", "T", log=lambda _t: None)
+    asm = (work / "p" / "main.asm").read_text(encoding="utf-8")
+    check("the project rebuilds the ROM byte for byte", res.build_ok and (res.identical or {}).get("same"),
+          "\n".join(res.log))
+    check("code copied to RAM is written with obj / objend", "obj $FF0000" in asm and "objend" in asm)
+    gcc = find_tool("gcc")
+    if gcc:
+        env = dict(os.environ, PATH=str(Path(gcc).parent) + os.pathsep + os.environ.get("PATH", ""))
+        r = subprocess.run([gcc, "-std=c89", "-fsyntax-only", "game.c"], cwd=work / "p", capture_output=True,
+                           text=True, env=env)
+        check("game.c is accepted by GCC as C89", r.returncode == 0, r.stderr)
+
+
 def synthetic_rom() -> bytes:
     rom = bytearray(0x400)
     for i in range(1, 64):
@@ -146,5 +179,6 @@ if __name__ == "__main__":
     test_capstone()
     test_rom()
     test_ram_code()
+    test_project()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

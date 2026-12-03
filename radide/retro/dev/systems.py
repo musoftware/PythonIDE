@@ -8,8 +8,8 @@ from dataclasses import dataclass
 class System:
     id: str                 # our id (project.radproj "retro.system")
     title: str
-    cpu: str                # 6502 | sm83 | z80
-    dialect: str            # dasm | ca65 | rgbds | sjasmplus (the assembler the sources are written for)
+    cpu: str                # 6502 | sm83 | z80 | 68000
+    dialect: str            # dasm | ca65 | rgbds | sjasmplus | asm68k (the assembler the sources are written for)
     rom_ext: str            # output file extension
     emu_system: str         # system id of the emulator slice (radide/retro/emu), "" = none there
     plugin: str             # language plugin id
@@ -21,6 +21,7 @@ SYSTEMS: dict[str, System] = {
     "gameboy": System("gameboy", "Game Boy", "sm83", "rgbds", ".gb", "gb", "retro-gameboy"),
     "c64": System("c64", "Commodore 64", "6502", "ca65", ".prg", "c64", "retro-c64"),
     "zx": System("zx", "ZX Spectrum", "z80", "sjasmplus", ".tap", "", "retro-zx"),
+    "genesis": System("genesis", "Sega Mega Drive", "68000", "asm68k", ".bin", "genesis", "retro-genesis"),
 }
 
 PLUGIN_SYSTEM = {s.plugin: s.id for s in SYSTEMS.values()}

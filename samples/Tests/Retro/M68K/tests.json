@@ -1,0 +1,1 @@
+{"tests": {"check_m68k.py": {"tier": "fast", "area": "retro"}, "test_md_ide.py": {"tier": "toolchain:gcc", "area": "retro", "timeout": 900}}}

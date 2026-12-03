@@ -62,13 +62,19 @@ RELEASES: dict[str, Release] = {
                     "https://cc65.github.io/getting-started.html", "zlib", ("ca65", "ld65", "cc65", "cl65")),
 }
 
-TOOL_TITLES = {"dasm": "DASM (Atari 2600 / 6502)", "cc65": "cc65 / ca65 / ld65 (NES, C64)",
+# built from source with GCC: there is no pinned Windows build of this branch
+CLOWNASSEMBLER = ("https://github.com/Clownacy/clownassembler", "1ba5d53fd39e9d814de55aa7eee068932dc9eaf3")
+CLOWNCOMMON = ("https://github.com/Clownacy/clowncommon", "efb28b39d94e688ad77c8d747e9cd00dc8798fab")
+_CLOWN_SOURCES = ("frontend-asm68k dictionary io lexical options p2bin semantic shared-memory strcmpci string "
+                  "string-stack substitute syntactic").split()
+
+TOOL_TITLES = {"clownassembler": "clownassembler (Mega Drive / 68000)", "dasm": "DASM (Atari 2600 / 6502)", "cc65": "cc65 / ca65 / ld65 (NES, C64)",
                "rgbds": "RGBDS (Game Boy)", "sjasmplus": "sjasmplus (ZX Spectrum / Z80)",
                "acme": "ACME (C64, optional)"}
 
 # executable -> tool package
 EXE_TOOL = {"dasm": "dasm", "ca65": "cc65", "ld65": "cc65", "cc65": "cc65", "cl65": "cc65", "rgbasm": "rgbds",
-            "rgblink": "rgbds", "rgbfix": "rgbds", "rgbgfx": "rgbds", "sjasmplus": "sjasmplus", "acme": "acme"}
+            "clownassembler_asm68k": "clownassembler", "rgblink": "rgbds", "rgbfix": "rgbds", "rgbgfx": "rgbds", "sjasmplus": "sjasmplus", "acme": "acme"}
 
 
 def find(exe: str) -> str:
@@ -97,13 +103,16 @@ def cc65_home() -> str:
 
 def status() -> list[tuple[str, str, str]]:
     """(tool, title, path or "")."""
-    first = {"dasm": "dasm", "cc65": "ca65", "rgbds": "rgbasm", "sjasmplus": "sjasmplus", "acme": "acme"}
-    return [(t, TOOL_TITLES[t], find(first[t])) for t in ("dasm", "cc65", "rgbds", "sjasmplus", "acme")]
+    first = {"clownassembler": "clownassembler_asm68k", "dasm": "dasm", "cc65": "ca65", "rgbds": "rgbasm", "sjasmplus": "sjasmplus", "acme": "acme"}
+    return [(t, TOOL_TITLES[t], find(first[t])) for t in ("dasm", "cc65", "rgbds", "sjasmplus", "clownassembler", "acme")]
 
 
 def missing_hint(exe: str) -> str:
     tool = EXE_TOOL.get(exe, exe)
     rel = RELEASES.get(tool)
+    if tool == "clownassembler":
+        return (f"{TOOL_TITLES[tool]} was not found. RAD IDE can build it with GCC from {CLOWNASSEMBLER[0]} "
+                f"(AGPL-3.0) into {tools_root() / tool}.")
     if rel is None:
         return f"{TOOL_TITLES.get(tool, exe)} was not found in PATH."
     return (f"{TOOL_TITLES[tool]} was not found. RAD IDE can download it into {tools_root() / tool} "
@@ -138,8 +147,69 @@ def _safe_extract(zpath: Path, target: Path, log) -> bool:
     return True
 
 
+def _fetch(url: str, target: Path, log) -> bool:
+    log(f"Downloading {url}")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "RAD-IDE"})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            target.write_bytes(r.read())
+    except OSError as e:
+        log(f"Download failed: {e}")
+        return False
+    return True
+
+
+def _build_clownassembler(log=print) -> bool:
+    """Download the pinned commits of the sources and compile the asm68k front end with GCC."""
+    from ...deploy.native.win32_c import download_winlibs, find_tool
+    gcc = find_tool("gcc")
+    if not gcc and download_winlibs(log):
+        gcc = find_tool("gcc")
+    if not gcc:
+        log("GCC was not found: clownassembler is built from source.")
+        return False
+    target = tools_root() / "clownassembler"
+    shutil.rmtree(target, ignore_errors=True)
+    src = target / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    for (page, commit), folder in ((CLOWNASSEMBLER, src), (CLOWNCOMMON, src / "clowncommon")):
+        archive = target / f"{commit}.zip"
+        if not _fetch(f"{page}/archive/{commit}.zip", archive, log):
+            return False
+        folder.mkdir(exist_ok=True)
+        try:
+            ok = _safe_extract(archive, folder, log)
+        except (zipfile.BadZipFile, OSError) as e:
+            log(f"Could not unpack {archive.name}: {e}")
+            ok = False
+        archive.unlink(missing_ok=True)
+        if not ok:
+            return False
+    exe = target / f"clownassembler_asm68k{EXE}"
+    argv = [gcc, "-std=gnu89", "-O2", "-DNDEBUG", "-static", "-o", str(exe)] + \
+        [str(src / f"{n}.c") for n in _CLOWN_SOURCES]
+    log("Compiling clownassembler with GCC ...")
+    env = dict(os.environ, PATH=str(Path(gcc).parent) + os.pathsep + os.environ.get("PATH", ""))
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", env=env, timeout=600,
+                           creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Could not compile clownassembler: {e}")
+        return False
+    if r.returncode or not exe.is_file():
+        log((r.stderr or r.stdout)[-2000:])
+        return False
+    (target / "RADIDE-SOURCE.json").write_text(json.dumps(
+        {"tool": "clownassembler", "sources": [CLOWNASSEMBLER, CLOWNCOMMON], "licence": "AGPL-3.0",
+         "built_with": gcc}, indent=1), encoding="utf-8")
+    log(f"Built {exe}")
+    return True
+
+
 def install(tool: str, log=print) -> bool:
     """Download + unpack *tool* ("dasm", "cc65", "rgbds", "sjasmplus"). Blocking (use a thread in the UI)."""
+    if tool == "clownassembler":
+        return _build_clownassembler(log)
     rel = RELEASES.get(tool)
     if rel is None:
         log(missing_hint(tool))
@@ -194,10 +264,10 @@ def ensure(exe: str, log=print, download: bool = True) -> str:
     if path or not download:
         return path
     tool = EXE_TOOL.get(exe, exe)
-    if tool not in RELEASES:
+    if tool not in RELEASES and tool != "clownassembler":
         log(missing_hint(exe))
         return ""
-    log(f"{TOOL_TITLES[tool]} is missing - downloading the official portable build (one time only)")
+    log(f"{TOOL_TITLES[tool]} is missing - getting it (one time only)")
     return find(exe) if install(tool, log) else ""
 
 

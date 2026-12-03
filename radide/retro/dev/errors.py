@@ -40,6 +40,8 @@ SJ_RX = re.compile(r"^(?P<file>[^\n()]+?)\((?P<line>\d+)\):\s*(?P<sev>error|warn
                    re.I)
 ACME_RX = re.compile(r"^(?P<sev>Error|Warning|Serious error)\s*-\s*File\s+(?P<file>.+?),\s*line\s+(?P<line>\d+)"
                      r"[^:]*:\s*(?P<msg>.*)$")
+CLOWN_RX = re.compile(r"^(?P<sev>Error|Warning): (?P<msg>(?!Failed to assemble)[^\n]*)\n"
+                      r"On line (?P<line>\d+) of '(?P<file>[^']+)'", re.M)
 UNRESOLVED_RX = re.compile(r"^(?P<name>[A-Za-z_.][\w.]*)\s+0000\s+\?\?\?\?")
 
 
@@ -71,6 +73,8 @@ def parse(text: str, folder: Path | None = None, tool: str = "") -> list[Diag]:
             seen.add(key)
             out.append(d)
 
+    for m in CLOWN_RX.finditer(text):                    # clownassembler: the line follows the message
+        add(m.group("sev"), m.group("msg"), m.group("file"), m.group("line"))
     lines = text.splitlines()
     in_unresolved = False
     i = 0
