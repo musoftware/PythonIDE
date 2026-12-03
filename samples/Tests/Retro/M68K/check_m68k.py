@@ -157,6 +157,26 @@ def test_extract():
     check("a broken capture.json says what is missing", "capture.json" in message, message)
 
 
+def test_callgraph():
+    from radide.retro.dev import callgraph
+    src = "\n".join(["RAMJMP_FFFA70 equ $FFFFFA70    ; RAM jump table slot -> Helper", "Reset:",
+                     "        bsr.w Init                    ; 000200", "; the main loop", "MainLoop:",
+                     "        jsr Table(pc,d0.w)            ; 000204", "        bra.s MainLoop",
+                     "Table:", "        bra.w L000300", "        bra.w L000310", "Init:",
+                     "        jsr (RAMJMP_FFFA70).w         ; 000220", "        rts", "Helper:", "        rts",
+                     "L000300:", "        rts", "L000310:", "        moveq #$0,d0", "L000320:", "        rts",
+                     "        bsr.s L000320"])
+    r = callgraph.parse(src)
+    check("graph: a call, a table and a RAM slot", r["Reset"].calls.get("Init") == "call"
+          and r["Init"].calls == {"Helper": "call"} and set(r["Table"].calls) >= {"L000300", "L000310"},
+          {n: x.calls for n, x in r.items()})
+    check("graph: comment and falling into the next routine", r["MainLoop"].comment == "the main loop"
+          and r["L000310"].calls == {"L000320": "next"} and r["Reset"].calls.get("MainLoop") == "next",
+          (r["MainLoop"].comment, r["L000310"].calls))
+    columns, _hidden = callgraph.neighbourhood(r, "Table", 2)
+    check("graph: callers left, calls right", columns[-1] == ["MainLoop"] and "L000300" in columns[1], columns)
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -257,6 +277,7 @@ if __name__ == "__main__":
     test_ram_jump_table()
     test_project()
     test_video()
+    test_callgraph()
     test_extract()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

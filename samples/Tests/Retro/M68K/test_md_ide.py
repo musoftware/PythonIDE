@@ -68,6 +68,36 @@ if genesis.available():
                         "--frames", "400", "--shot", str(window)], cwd=str(HERE.parents[3]), capture_output=True,
                        text=True, timeout=200)
     check("the player window runs the ROM", r.returncode == 0 and window.is_file(), r.stderr[-600:])
+from radide.features import retro_graph  # noqa: E402
+from PyQt6.QtWidgets import QMenu  # noqa: E402
+
+
+def find(item, name):
+    if item.text(0).startswith(name):
+        return item
+    return next((f for f in (find(item.child(i), name) for i in range(item.childCount())) if f), None)
+
+
+node = next(f for f in (find(w.solution.topLevelItem(i), "main.asm") for i in
+                        range(w.solution.topLevelItemCount())) if f)
+menu = QMenu()
+retro_graph.menu_hook(w, node, menu)
+graph_action = next((a for a in menu.actions() if a.text() == "Graph"), None)
+check("main.asm has Graph in its Solution Explorer menu", graph_action is not None, [a.text() for a in menu.actions()])
+graph_action.trigger()
+pump(2)
+g = w.tabs.currentWidget()
+check("the Code Graph opens with boxes", isinstance(g, retro_graph.CodeGraph) and len(g.boxes) >= 2,
+      (type(g).__name__, getattr(g, "root", "")))
+other = next(n for n in g.boxes if n != g.root)
+g._picked(other)
+check("clicking a box moves it to the middle, Back returns", g.root == other and g.history, g.root)
+g.go_back()
+check("Save Picture writes a PNG", g.save(str(WORK / "graph.png")) and (WORK / "graph.png").stat().st_size > 500)
+qh.shot(w, "md_graph")
+g.open_code()
+pump(1)
+check("Open Code goes to the source", "main.asm" in w.tabs.tabText(w.tabs.currentIndex()))
 qh.shot(w, "md_project")
 count = w.tabs.count()
 w.open_any_file(ROM)

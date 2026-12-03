@@ -458,6 +458,10 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
+**Code Graph**: right-click `main.asm` in Solution Explorer > Graph (or Tools > Retro > Retro Development): the
+routine in the middle (`MainLoop` first), its callers left, what it calls right; blue = call, orange = jump,
+dashed = runs into the next one. Click a box to follow it, click the middle box to open its code.
+
 **F5** builds and plays the ROM in a window of the IDE (`radide/retro/emu/genesis_player.py`, needs
 `machine68k`): arrows, Z / X / C = A / B / C, Enter = Start, P pause, R reset, F12 screenshot. Pictures and the
 pad only - no sound; effects that change the picture mid-frame are not shown. The extracted pictures are under
