@@ -458,7 +458,12 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
-Graphics, levels and sound are **not** extracted: each game stores them its own way. The assembler is
+**Pictures** (needs the optional `machine68k` package): `graphics/` gets the screens, the tiles with their
+colours and the palettes, made by running the program on a 68000 with a model of the video chip
+(`radide/retro/emu/genesis.py`; no sound, no Z80, line timing only, window plane not drawn). **Levels** need to
+be told how the game picks one: put `capture.json` into the project folder (format at the top of
+`radide/retro/emu/genesis_extract.py`) and run Tools > Retro > Retro Development > Extract Graphics again. It
+runs the project's last build, so edits show. Sound is not extracted. The assembler is
 clownassembler (AGPL-3.0, an external program), compiled with GCC from pinned commits of its official sources on
 the first build. There is no Mega Drive emulator in the IDE.
 

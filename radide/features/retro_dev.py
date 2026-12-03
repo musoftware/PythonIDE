@@ -671,7 +671,14 @@ def project_from_rom(win, rom, ask: bool = True) -> Path | None:
         def report(done, total, text):
             r.check()
             r.update(done, total, text=_tr(text))
-        return create_project(rom, folder, name, "genesis", log=r.log, progress=report)
+        res = create_project(rom, folder, name, "genesis", log=r.log, progress=report)
+        try:                                            # the project is complete without the pictures
+            res.log.append(_extract_pictures(folder, rom, report))
+        except progress.Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            res.log.append(f"[graphics] not extracted: {e}")
+        return res
 
     try:
         res = progress.run_blocking(win, title, work, cancellable=True, show_log=True)
@@ -684,7 +691,57 @@ def project_from_rom(win, rom, ask: bool = True) -> Path | None:
         return None
     win.log(res.summary())
     win.open_project(folder)
+    for line in res.log:
+        if line.startswith("[graphics]"):
+            win.log(line)
     return folder
+
+
+def _extract_pictures(folder: Path, rom: Path, report) -> str:
+    """Run *rom* and write its pictures into <folder>/graphics; the line for the Output window."""
+    from ..retro.emu import genesis
+    if not genesis.available():
+        return "[graphics] pictures need the 68000 core: pip install machine68k (then Extract Graphics)"
+    from ..retro.emu.genesis_extract import extract
+    recipe = folder / "capture.json"
+    found = extract(rom, folder / "graphics", recipe if recipe.is_file() else None, progress=report)
+    return (f"[graphics] {found['screens']} screens, {found['tile_sheets']} tile sheets, "
+            f"{found['levels']} levels in {folder / 'graphics'}")
+
+
+def extract_graphics(win) -> str | None:
+    """Tools > Retro > Retro Development: the pictures of the active Mega Drive project (of its last build,
+    so edits show; else of the original ROM)."""
+    title = _tr("Extract Graphics (Mega Drive)")
+    project = getattr(win, "project", None)
+    s = ((getattr(project, "extra", {}) or {}).get("retro") or {}) if project is not None else {}
+    if s.get("system") != "genesis":
+        QMessageBox.information(win, title, _tr("Open a Mega Drive project first."))
+        return None
+    folder = Path(project.folder)
+    rom = folder / s.get("output", "")
+    if not rom.is_file():
+        rom = folder / s.get("original", "")
+    if not rom.is_file():
+        QMessageBox.information(win, title, _tr("Build the project first (F5)."))
+        return None
+    from .. import progress
+
+    def work(r):
+        def report(done, total, text):
+            r.check()
+            r.update(done, total, text=_tr(text))
+        return _extract_pictures(folder, rom, report)
+
+    try:
+        line = progress.run_blocking(win, title, work, cancellable=True)
+    except progress.Cancelled:
+        return None
+    except (OSError, ValueError) as e:
+        QMessageBox.warning(win, title, str(e))
+        return None
+    win.log(line)
+    return line
 
 
 # ============================================================================ listing
@@ -817,6 +874,10 @@ def install(win) -> None:
     a.setStatusTip("Show the code of a ROM you own (including Mega Drive 68000) with addresses and bytes")
     a.triggered.connect(lambda: make_listing(win))
     win.a_retro_listing = a
+    a = m.addAction("Extract Graphics (Mega Drive)")
+    a.setStatusTip("Run the Mega Drive project's ROM and save its screens, tiles and levels as pictures")
+    a.triggered.connect(lambda: extract_graphics(win))
+    win.a_retro_graphics = a
     m.addAction("Re-disassemble with Hints").triggered.connect(lambda: redisassemble(win))
     m.addAction("Rebuild Check (compare with the original)").triggered.connect(lambda: rebuild_check(win))
     m.addAction("Import Labels into Hints...").triggered.connect(lambda: import_labels_dialog(win))

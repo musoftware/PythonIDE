@@ -48,6 +48,13 @@ for name in ("main.asm", "game.c"):
     w.open_any_file(folder / name)
     pump(1)
     check(f"{name} opens in a tab", name in w.tabs.tabText(w.tabs.currentIndex()))
+from radide.retro.emu import genesis  # noqa: E402
+
+if genesis.available():
+    pictures = list((folder / "graphics" / "screens").glob("*.png"))
+    check("the project gets the pictures of the running ROM",
+          pictures or len(sys.argv) < 2, w.output.toPlainText()[-600:])
+    check("Tools > Retro > Extract Graphics is there", getattr(w, "a_retro_graphics", None) is not None)
 qh.shot(w, "md_project")
 count = w.tabs.count()
 w.open_any_file(ROM)

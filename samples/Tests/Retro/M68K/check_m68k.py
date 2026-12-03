@@ -99,6 +99,64 @@ def test_ram_jump_table():
     check("calls through it are named", "jsr (RAMJMP_FFFA76).w" in out and "slot -> L0002B0" in out, out)
 
 
+def test_video():
+    """The video chip model alone (no 68000 core needed)."""
+    from radide.retro.emu.genesis import Vdp
+    v = Vdp(lambda a: 0x1111)
+    for reg, value in ((1, 0x54), (2, 0x30), (4, 0x07), (5, 0x78), (12, 0x81), (15, 2), (16, 0x01), (13, 0x3F)):
+        v.control(0x8000 | reg << 8 | value)
+
+    def at(command, address):
+        v.control((command & 3) << 14 | (address & 0x3FFF))
+        v.control((command >> 2) << 4 | address >> 14)
+    at(3, 2)
+    v.write(0x000E)                                                   # colour 1 = red
+    check("CRAM write", v.cram[1] == 0x000E and v.palette()[1] == (255, 0, 0), v.cram[:4])
+    for reg, value in ((19, 16), (20, 0), (21, 0), (22, 0), (23, 0)):
+        v.control(0x8000 | reg << 8 | value)
+    at(0x21, 32)                                                      # DMA memory -> VRAM: tile 1
+    check("DMA from memory", v.vram[32:64] == bytes([0x11]) * 32, v.vram[32:40])
+    at(1, 0xC000)
+    v.write(0x0001)                                                   # plane A, top left: tile 1
+    img = v.screen()
+    check("a tile of plane A is drawn", img.size == (320, 224) and img.getpixel((3, 3)) == (255, 0, 0)
+          and img.getpixel((20, 3)) == (0, 0, 0), (img.size, img.getpixel((3, 3))))
+    v.control(0x8F01)
+    for reg, value in ((19, 64), (20, 0), (23, 0x80)):
+        v.control(0x8000 | reg << 8 | value)
+    at(0x21, 0x2000)
+    v.write(0x2222)                                                   # DMA fill
+    check("DMA fill", v.vram[0x2000:0x2040].count(0x22) >= 63, v.vram[0x2000:0x2010])
+
+
+def test_extract():
+    """The Mega Drive template, built and run: its green screen comes out (needs the optional parts)."""
+    from radide.retro.dev import toolchain
+    from radide.retro.emu import genesis
+    if not genesis.available() or not toolchain.find("clownassembler_asm68k"):
+        print("SKIP pictures of a running ROM (machine68k or clownassembler is not installed)")
+        return
+    from PIL import Image
+    from radide.languages.retro_genesis import PLUGIN
+    from radide.retro.dev.build import Builder
+    from radide.retro.emu.genesis_extract import extract
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-pic-"))
+    PLUGIN.create_new_project(work / "p", "Green")
+    b = Builder(work / "p", log=lambda _t: None)
+    check("template builds", b.build(), b.diags)
+    found = extract(b.out_path, work / "g", frames=120)
+    shot = work / "g" / "screens" / "screen_01.png"
+    check("a running ROM gives its screen", found["screens"] == 1 and
+          Image.open(shot).getpixel((10, 10)) == (0, 255, 0), found)
+    (work / "bad.json").write_text('{"level": {"address": "FF0000"}}', encoding="utf-8")
+    try:
+        extract(b.out_path, work / "g2", work / "bad.json", frames=20)
+        message = ""
+    except ValueError as e:
+        message = str(e)
+    check("a broken capture.json says what is missing", "capture.json" in message, message)
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -198,5 +256,7 @@ if __name__ == "__main__":
     test_ram_code()
     test_ram_jump_table()
     test_project()
+    test_video()
+    test_extract()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

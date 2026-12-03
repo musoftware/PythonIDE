@@ -23,6 +23,7 @@
   "radide/features/ide_update.py::download::download": "reached only via fetch_verified() in the install_release progress.run_blocking worker (bytes reported).",
   "radide/flutterdesign/fonts.py::_get::download": "Google Fonts download runs in asset_dialogs._run_in_thread worker with a progress callback.",
   "radide/foreign/lazarus.py::_download::download": "CLI only (python -m radide.foreign.lazarus install) in a child process; reads Content-Length.",
+  "radide/retro/dev/toolchain.py::_fetch::download": "clownassembler sources: fetched by the build process (Output window shows each step) or by the Retro Toolchains install worker, like the other retro tools.",
   "radide/git_ops.py::download_gh::download": "GitHub CLI download runs in the git_full _bg worker thread with a progress callback (panel bar + status-bar task).",
   "radide/git_ops.py::gh_latest_zip::download": "small GitHub API query, part of download_gh in the git_full worker thread.",
   "radide/importers/exe/dotnet/common.py::download::download": "exe import runs in the exe_import QThread worker (dialog progress bar + log).",

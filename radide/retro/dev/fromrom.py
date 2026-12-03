@@ -229,7 +229,7 @@ def create_project(rom, folder, name: str | None = None, system: str | None = No
     project.extra["retro"] = settings
     project.save()
     if not (folder / ".gitignore").exists():
-        ignored = "_build/\n*.o\n" + ("rom/\n*.bin\n" if sysd.id == "genesis" else "")
+        ignored = "_build/\n*.o\n" + ("rom/\n*.bin\ngraphics/\n" if sysd.id == "genesis" else "")
         (folder / ".gitignore").write_text(ignored, encoding="utf-8")
     report(0, 0, "Rebuilding and comparing with the original")
     res = Result(folder, project, img, dis, main)
