@@ -458,6 +458,10 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
+**Executed code**: when a project is made the program is also played with a few button scripts and every
+instruction that really ran is written to `executed.json`; the disassembler takes those as code (kept only if the
+ROM still rebuilds byte for byte). It covers what was played, not the whole game.
+
 **Auto Analyze** (when a project is made, or from Tools > Retro > Retro Development; no AI) finds by source
 patterns and by repeating the run with different buttons: the game state and main loop, the playing state, the
 level counter and how another level is loaded (it then writes `capture.json`, so all levels come out as

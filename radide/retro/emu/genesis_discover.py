@@ -194,6 +194,41 @@ def try_level(rom: bytes, presses: int, counter: int, state: int, load: int, pla
     return m.screen()
 
 
+PLAY_SCRIPTS = (("start", "c"), ("start", "a", "right", "b"), ("start", "down", "c", "left", "up"))
+EXECUTED = "executed.json"
+
+
+def executed(rom, frames: int = 3600, progress=None) -> list[int]:
+    """Addresses of the instructions the program really ran while it was played with a few button scripts:
+    code that no static tracing reaches (calls through tables and registers)."""
+    data = Path(rom).read_bytes()
+    report = progress or (lambda *_a: None)
+    seen: set[int] = set()
+    add = seen.add
+    for n, script in enumerate(PLAY_SCRIPTS):
+        m = Machine(data)
+        m.cpu.set_instr_hook_callback(add)
+        for f in range(frames):
+            if not f % 120:
+                report(n * frames + f, len(PLAY_SCRIPTS) * frames, "Recording the code that runs")
+            held = set()
+            if f > 200:
+                slot = f // 90
+                name = script[slot % len(script)]
+                if f % 90 < (8 if name == "start" else 60):
+                    held = {name}
+            m.pressed = held
+            m.frame()
+    return sorted(a & 0xFFFFFF for a in seen if not a & 1)
+
+
+def record(rom, folder, progress=None) -> int:
+    """Write the executed addresses to <folder>/executed.json (the disassembler reads it) -> how many."""
+    found = executed(rom, progress=progress)
+    Path(folder, EXECUTED).write_text(json.dumps([f"{a:X}" for a in found]), encoding="utf-8")
+    return len(found)
+
+
 def discover(rom, source, progress=None) -> Found:
     """``progress(done, total, text)`` may raise to cancel."""
     data = Path(rom).read_bytes()

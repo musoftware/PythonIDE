@@ -744,14 +744,28 @@ def _auto_analyze(folder: Path, rom: Path, res, report, log):
         res.log.append("[analyze] needs the 68000 core: pip install machine68k (then Auto Analyze)")
         return res
     from ..retro.dev.fromrom import redisassemble
-    from ..retro.emu.genesis_discover import discover, save
+    from ..retro.emu.genesis_discover import discover, record, save
+
+    def again(old, why):
+        report(0, 0, why)
+        new = redisassemble(folder, log=log)
+        (folder / (old.main + ".bak")).unlink(missing_ok=True)
+        new.log = old.log + new.log
+        return new
+    before = res.dis.stats()["code_bytes"]
+    count = record(rom, folder, progress=report)
+    new = again(res, "Adding the code that ran")
+    if new.build_ok and (new.identical or {}).get("same"):
+        res = new
+        res.log.append(f"[analyze] {count} instructions were seen running: code {before} -> "
+                       f"{res.dis.stats()['code_bytes']} bytes")
+    else:                                    # never leave a source that no longer rebuilds the ROM
+        (folder / "executed.json").unlink(missing_ok=True)
+        res = again(new, "Going back to the traced code")
+        res.log.append("[analyze] the code seen running did not rebuild identically: left out")
     found = discover(rom, folder / res.main, progress=report)
     if save(found, folder):
-        report(0, 0, "Writing the names into the sources")
-        again = redisassemble(folder, log=log)
-        (folder / (res.main + ".bak")).unlink(missing_ok=True)
-        again.log = res.log + again.log
-        res = again
+        res = again(res, "Writing the names into the sources")
     res.log += [f"[analyze] {line}" for line in found.notes]
     return res
 

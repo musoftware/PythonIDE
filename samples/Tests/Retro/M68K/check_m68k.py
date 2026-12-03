@@ -216,6 +216,18 @@ def test_discover_patterns():
           and "LevelNumber" in text and "MainLoop" not in text, text)
 
 
+def test_executed():
+    from radide.retro.cpu.disasm import Hints
+    work = Path(tempfile.mkdtemp(prefix="radide-m68k-run-"))
+    (work / "executed.json").write_text('["240", "252"]', encoding="utf-8")
+    h = Hints.load(work / "hints.json")
+    check("executed.json adds code to the hints", h.code == [0x240, 0x252], h.code)
+    from radide.retro.cpu import disasm
+    seg = disasm.Segment("code", 0x1000, bytes.fromhex("4E75"), entries=[(0x1000, "")])
+    d = disasm.analyze([seg], "68000", hints=Hints.from_dict({"labels": {"1000": "Mine"}}))
+    check("a name from the hints wins over an unnamed entry", list(d.labels.values()) == ["Mine"], d.labels)
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -319,6 +331,7 @@ if __name__ == "__main__":
     test_callgraph()
     test_codeinfo()
     test_discover_patterns()
+    test_executed()
     test_extract()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))

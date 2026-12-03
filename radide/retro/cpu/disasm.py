@@ -86,8 +86,14 @@ class Hints:
         try:
             d = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return cls()
-        return cls.from_dict(d)
+            d = {}
+        hints = cls.from_dict(d)
+        try:                          # addresses that were seen running (Mega Drive Auto Analyze)
+            seen = json.loads((Path(path).parent / "executed.json").read_text(encoding="utf-8"))
+            hints.code += [int(str(a), 16) for a in seen]
+        except (OSError, ValueError, TypeError):
+            pass
+        return hints
 
     @classmethod
     def from_dict(cls, d: dict) -> "Hints":
@@ -287,8 +293,8 @@ class Disassembly:
         seg = Segment(f"RAM_{run_at:06X}", run_at, data, copy_of=(source, len(data)))
         self.segments.append(seg)
         self.code[id(seg)], self.owner[id(seg)] = {}, {}
-        seg.entries = [(a, "") for a in [run_at] + self.hints.code if seg.exact(a) is not None]
-        for a, _name in seg.entries:
+        seg.entries = [(run_at, "")]
+        for a in [run_at] + [a for a in self.hints.code if seg.exact(a) is not None]:
             self._trace(seg, a, undoc)
         self._drain(undoc)
         return True
@@ -579,8 +585,8 @@ class Disassembly:
         for seg in self.segments:                              # entry points and the user's labels first
             for addr, name in seg.entries:
                 off = seg.exact(addr)
-                if off is not None and self._line_start(seg, off):
-                    add(seg, off, seg.prefix + name if name else self._label_name(seg, addr))
+                if name and off is not None and self._line_start(seg, off):
+                    add(seg, off, seg.prefix + name)
             for vaddr, vname in seg.vectors:
                 off = seg.exact(vaddr)
                 target = self.vector_value(seg, off) if off is not None else None
@@ -597,6 +603,10 @@ class Disassembly:
                 off = seg.exact(addr)
                 if seg.bank == bank and off is not None and self._line_start(seg, off):
                     add(seg, off, name)
+            for addr, name in seg.entries:                     # unnamed entries: after the user's names
+                off = seg.exact(addr)
+                if not name and off is not None and self._line_start(seg, off):
+                    add(seg, off, self._label_name(seg, addr))
         by_id = {id(s): s for s in self.segments}
         for (sid, _off), (part, target, _m1) in sorted(self.table_words.items(), key=lambda kv: kv[0][1]):
             if part not in ("word", "lo") or sid not in by_id:
