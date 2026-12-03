@@ -458,7 +458,11 @@ File > Open on a Mega Drive ROM (`.bin` / `.md` / `.gen` with the SEGA header) o
   routines are traced and calls through it read `jsr (RAMJMP_FFxxxx).w` (in `game.c`: the routine's name).
 * `rom_info.txt`, `hints.json`, `rom/` (a copy of the original, kept out of git).
 
-**Code Graph**: right-click `main.asm` in Solution Explorer > Graph (or Tools > Retro > Retro Development): the
+**Code Graph** analyses the routines: a panel says what the selected one reads, changes, takes in registers,
+which object fields and hardware it uses and whom it passes information to; the variables are drawn under it, and
+clicking one shows who changes and who reads it. Ask AI puts the code and these facts into the AI Chat box.
+Names for variables and object fields: `"variables"` and `"fields"` in `hints.json`.
+Open it with: right-click `main.asm` in Solution Explorer > Graph (or Tools > Retro > Retro Development): the
 routine in the middle (`MainLoop` first), its callers left, what it calls right; blue = call, orange = jump,
 dashed = runs into the next one. Click a box to follow it, click the middle box to open its code.
 

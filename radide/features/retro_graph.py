@@ -1,23 +1,33 @@
-"""Code Graph: a picture of which routine calls which, for Mega Drive (68000) projects.
+"""Code Graph: what each routine of a Mega Drive (68000) project does and how routines talk to each other.
 
 * Right-click a source file in Solution Explorer > Graph, or Tools > Retro > Retro Development > Code Graph.
-* The routine in the middle; its callers on the left, what it calls on the right (1 - 4 levels).
-* Click a box to move it to the middle, click the middle box (or Open Code) to go to it in the source,
-  type a name to find a routine, the mouse wheel zooms, drag to move, Save Picture writes a PNG.
+* Routine view: callers left, what it calls right; below, the variables it reads (left) and changes (right).
+  Boxes are coloured by their main job (video, pad, objects, jump table ...).
+* Variable view (click a variable): the routines that change it left, those that read it right - the way
+  routines pass information to each other.
+* The panel explains the selected routine from its code (radide/retro/dev/codeinfo.py); Ask AI puts the code
+  and these facts into the AI Chat box (nothing is sent until you press Send).
+* Variable and object field names come from hints.json ("variables", "fields").
 """
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF
-from PyQt6.QtWidgets import (QComboBox, QCompleter, QFileDialog, QGraphicsRectItem, QGraphicsScene, QGraphicsView,
-                             QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QFileDialog, QGraphicsRectItem, QGraphicsScene,
+                             QGraphicsView, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QSplitter,
+                             QTextBrowser, QVBoxLayout, QWidget)
 
-from ..retro.dev import callgraph
+from ..retro.dev import callgraph, codeinfo
 
-BOX_W, BOX_H, GAP_X, GAP_Y = 230, 46, 110, 14
+BOX_W, BOX_H, GAP_X, GAP_Y = 240, 46, 120, 14
+VAR_W, VAR_H = 210, 34
+MAX_VARIABLES = 10
 START = ("MainLoop", "Reset")
+COLOURS = {"video": "#DCEBFF", "input": "#DFF5E1", "sound": "#F3E1FF", "dispatch": "#FFE3C2", "objects": "#FFF4B8",
+           "memory": "#F2F2F2", "logic": "#FFFFFF"}
 
 
 def _tr(text: str) -> str:
@@ -29,33 +39,40 @@ def _tr(text: str) -> str:
 
 
 class _Box(QGraphicsRectItem):
-    def __init__(self, view: "_View", routine, middle: bool):
-        super().__init__(0, 0, BOX_W, BOX_H)
-        self.view, self.name = view, routine.name
-        self.setBrush(QBrush(QColor("#2F72D6" if middle else "#FFF8DC" if routine.comment else "#F2F2F2")))
+    def __init__(self, view: "_View", key: str, title: str, note: str, colour: str, middle=False, small=False):
+        super().__init__(0, 0, VAR_W if small else BOX_W, VAR_H if small else BOX_H)
+        self.view, self.key, self.title, self.note = view, key, title, note
+        self.middle, self.small = middle, small
+        self.setBrush(QBrush(QColor("#2F72D6" if middle else colour)))
         self.setPen(QPen(QColor("#1B3C8C" if middle else "#707070"), 1.4))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"{routine.name}  ${routine.address}\n{routine.comment}".strip())
-        self.title = routine.name
-        self.note = routine.comment or f"${routine.address}"
-        self.middle = middle
+        self.setToolTip(f"{title}\n{note}".strip())
 
     def paint(self, painter, option, widget=None):
-        super().paint(painter, option, widget)
+        if self.small:                                      # a variable: a rounded shape
+            painter.setPen(self.pen())
+            painter.setBrush(self.brush())
+            painter.drawRoundedRect(self.rect(), 16, 16)
+        else:
+            super().paint(painter, option, widget)
+        width = self.rect().width()
         painter.setPen(QColor("white" if self.middle else "black"))
         font = QFont(painter.font())
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(QRectF(6, 3, BOX_W - 12, 20), Qt.AlignmentFlag.AlignCenter, self.title)
-        font.setBold(False)
-        font.setPointSizeF(max(7.0, font.pointSizeF() - 1))
-        painter.setFont(font)
-        text = painter.fontMetrics().elidedText(self.note, Qt.TextElideMode.ElideRight, BOX_W - 12)
-        painter.drawText(QRectF(6, 23, BOX_W - 12, 20), Qt.AlignmentFlag.AlignCenter, text)
+        painter.drawText(QRectF(6, 2, width - 12, 18 if self.note else self.rect().height() - 4),
+                         Qt.AlignmentFlag.AlignCenter, self.title)
+        if self.note:
+            font.setBold(False)
+            font.setPointSizeF(max(7.0, font.pointSizeF() - 1.5))
+            painter.setFont(font)
+            text = painter.fontMetrics().elidedText(self.note, Qt.TextElideMode.ElideRight, int(width) - 14)
+            painter.drawText(QRectF(6, self.rect().height() - 21, width - 12, 19), Qt.AlignmentFlag.AlignCenter,
+                             text)
 
     def mousePressEvent(self, event):  # noqa: N802 - Qt
         if event.button() == Qt.MouseButton.LeftButton:
-            self.view.picked.emit(self.name)
+            self.view.picked.emit(self.key)
             event.accept()
 
 
@@ -80,10 +97,10 @@ class CodeGraph(QWidget):
     def __init__(self, win, source: Path):
         super().__init__()
         self.win, self.source = win, source
-        self.routines: dict = {}
+        self.analysis: codeinfo.Analysis | None = None
         self.boxes: dict[str, _Box] = {}
         self.history: list[str] = []
-        self.root = ""
+        self.root = ""                                      # a routine name, or "v:<hex address>"
         lay = QVBoxLayout(self)
         bar = QHBoxLayout()
         self.back = QPushButton(_tr("Back"))
@@ -92,37 +109,53 @@ class CodeGraph(QWidget):
         bar.addWidget(QLabel(_tr("Routine:")))
         self.search = QComboBox()
         self.search.setEditable(True)
-        self.search.setMinimumWidth(240)
+        self.search.setMinimumWidth(220)
         self.search.setAccessibleName(_tr("Routine:"))
         self.search.textActivated.connect(self.show_routine)
         bar.addWidget(self.search)
         bar.addWidget(QLabel(_tr("Levels:")))
         self.depth = QSpinBox()
         self.depth.setRange(1, 4)
-        self.depth.setValue(2)
+        self.depth.setValue(1)
         self.depth.valueChanged.connect(lambda _v: self.draw())
         bar.addWidget(self.depth)
-        for title, slot in (("Open Code", self.open_code), ("Reload", self.load), ("Save Picture...", self.save)):
+        self.data = QCheckBox(_tr("Show variables"))
+        self.data.setChecked(True)
+        self.data.toggled.connect(lambda _on: self.draw())
+        bar.addWidget(self.data)
+        for title, slot in (("Open Code", self.open_code), ("Ask AI", self.ask_ai), ("Reload", self.load),
+                            ("Save Picture...", self.save)):
             b = QPushButton(_tr(title))
             b.clicked.connect(lambda _c=False, slot=slot: slot())
             bar.addWidget(b)
         bar.addStretch(1)
         lay.addLayout(bar)
-        self.info = QLabel("")
-        self.info.setWordWrap(True)
-        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        lay.addWidget(self.info)
+        split = QSplitter(Qt.Orientation.Horizontal)
         self.view = _View()
         self.view.picked.connect(self._picked)
-        lay.addWidget(self.view, 1)
+        split.addWidget(self.view)
+        self.panel = QTextBrowser()
+        self.panel.setOpenLinks(False)
+        self.panel.setAccessibleName(_tr("Explanation"))
+        self.panel.anchorClicked.connect(self._link)
+        split.addWidget(self.panel)
+        split.setStretchFactor(0, 3)
+        split.setSizes([760, 380])
+        lay.addWidget(split, 1)
         self.load()
 
     # ------------------------------------------------------------ data
+    @property
+    def routines(self) -> dict:
+        return self.analysis.routines if self.analysis else {}
+
     def load(self) -> None:
         from .. import progress
-        text = progress.run_blocking(self.win, _tr("Code Graph"),
-                                     lambda _r: self.source.read_text(encoding="utf-8", errors="replace"))
-        self.routines = progress.run_blocking(self.win, _tr("Code Graph"), lambda _r: callgraph.parse(text))
+
+        def work(_r):
+            text = self.source.read_text(encoding="utf-8", errors="replace")
+            return codeinfo.analyze(text, *codeinfo.load_names(self.source.parent / "hints.json"))
+        self.analysis = progress.run_blocking(self.win, _tr("Code Graph"), work)
         named = sorted(self.routines, key=lambda n: (not self.routines[n].comment, n))
         self.search.blockSignals(True)
         self.search.clear()
@@ -133,7 +166,7 @@ class CodeGraph(QWidget):
         completer.activated[str].connect(self.show_routine)
         self.search.setCompleter(completer)
         self.search.blockSignals(False)
-        if self.root not in self.routines:
+        if self.root not in self.routines and not self.root.startswith("v:"):
             self.root = next((n for n in START if n in self.routines), named[0] if named else "")
         self.draw()
 
@@ -141,78 +174,188 @@ class CodeGraph(QWidget):
         name = name.strip()
         if name not in self.routines:
             return False
-        if self.root and self.root != name:
-            self.history.append(self.root)
-        self.root = name
-        self.draw()
+        self._go(name)
         return True
+
+    def show_variable(self, address: int) -> None:
+        self._go(f"v:{address:06X}")
+
+    def _go(self, root: str) -> None:
+        if self.root and self.root != root:
+            self.history.append(self.root)
+        self.root = root
+        self.draw()
 
     def go_back(self) -> None:
         if self.history:
             self.root = self.history.pop()
             self.draw()
 
-    def _picked(self, name: str) -> None:
-        if name == self.root:
+    def _picked(self, key: str) -> None:
+        if key == self.root:
             self.open_code()
+        elif key.startswith("v:"):
+            self._go(key)
         else:
-            self.show_routine(name)
+            self.show_routine(key)
+
+    def _link(self, url: QUrl) -> None:
+        self._picked(url.toString().removeprefix("r:"))
 
     def open_code(self):
         """Go to the routine in the source."""
         r = self.routines.get(self.root)
         return self.win.open_file(self.source, r.line) if r else None
 
+    def ask_ai(self):
+        """The routine and the facts about it into the AI Chat box; the user presses Send."""
+        if self.root not in self.routines:
+            return None
+        from .ai_chat import ask
+        return ask(self.win, codeinfo.question(self.analysis, self.root))
+
     # ------------------------------------------------------------ picture
+    def _box(self, key: str, x: float, y: float, middle=False) -> _Box:
+        a = self.analysis
+        if key.startswith("v:"):
+            address = int(key[2:], 16)
+            name, note = a.names.get(address, (f"${address:06X}", ""))
+            box = _Box(self.view, key, name, note, "#E9F7FF", middle, small=True)
+        else:
+            r = a.routines[key]
+            kind = codeinfo.kind(a, key)
+            box = _Box(self.view, key, key, r.comment or codeinfo.KIND_TEXT[kind], COLOURS[kind], middle)
+        box.setPos(x, y)
+        box.setZValue(1)
+        self.view.scene().addItem(box)
+        self.boxes.setdefault(key, box)
+        return box
+
+    def _column(self, keys: list[str], x: float, height: float, hidden: int = 0) -> list[_Box]:
+        step = (VAR_H if keys and keys[0].startswith("v:") else BOX_H) + GAP_Y
+        top = height / 2 - len(keys) * step / 2
+        out = [self._box(k, x, top + i * step) for i, k in enumerate(keys)]
+        if hidden:
+            self.view.scene().addText(f"+ {hidden} ...").setPos(x, top + len(keys) * step)
+        return out
+
     def draw(self) -> None:
         scene = self.view.scene()
         scene.clear()
         self.boxes = {}
         self.back.setEnabled(bool(self.history))
-        if self.root not in self.routines:
-            self.info.setText(_tr("No routines found in this file."))
+        if self.root.startswith("v:"):
+            self._draw_variable(int(self.root[2:], 16))
+        elif self.root in self.routines:
+            self._draw_routine(self.root)
+        else:
+            self.panel.setHtml(_tr("No routines found in this file."))
             return
-        columns, hidden = callgraph.neighbourhood(self.routines, self.root, self.depth.value())
-        tallest = max(len(v) for v in columns.values())
-        for column, names in columns.items():
-            top = (tallest - len(names)) * (BOX_H + GAP_Y) / 2
-            for i, name in enumerate(names):
-                box = _Box(self.view, self.routines[name], column == 0)
-                box.setPos(column * (BOX_W + GAP_X), top + i * (BOX_H + GAP_Y))
-                box.setZValue(1)
-                scene.addItem(box)
-                self.boxes[name] = box
-            if hidden.get(column):
-                more = scene.addText(f"+ {hidden[column]} ...")
-                more.setPos(column * (BOX_W + GAP_X), top + len(names) * (BOX_H + GAP_Y))
-        for column, names in columns.items():
-            for name in names:
-                for target, kind in self.routines[name].calls.items():
-                    end = self.boxes.get(target)
-                    start = self.boxes[name]
-                    if end is not None and (end.x() > start.x() or target == self.root):
-                        self._arrow(start, end, kind)
-        r = self.routines[self.root]
-        called = ", ".join(sorted(r.calls)) or "-"
-        self.info.setText(f"<b>{r.name}</b> &nbsp; ${r.address} &nbsp; {r.comment}<br>"
-                          f"{_tr('Calls')}: {len(r.calls)} &nbsp; <span style='color:#606060'>{called[:300]}</span>")
-        self.search.setCurrentText(self.root)
         scene.setSceneRect(scene.itemsBoundingRect().adjusted(-40, -40, 40, 40))
         self.view.resetTransform()
         self.view.centerOn(self.boxes[self.root])
 
-    def _arrow(self, start: _Box, end: _Box, kind: str) -> None:
-        a = QPointF(start.x() + BOX_W, start.y() + BOX_H / 2)
-        b = QPointF(end.x(), end.y() + BOX_H / 2)
+    def _draw_routine(self, name: str) -> None:
+        a = self.analysis
+        columns, hidden = callgraph.neighbourhood(a.routines, name, self.depth.value(), limit=14)
+        height = max(len(v) for v in columns.values()) * (BOX_H + GAP_Y)
+        for column, names in columns.items():
+            if column:
+                self._column(names, column * (BOX_W + GAP_X), height, hidden.get(column, 0))
+        root = self._box(name, 0, height / 2 - BOX_H / 2, middle=True)
+        for column, names in columns.items():
+            for other in names:
+                for target, kind in a.routines[other].calls.items():
+                    end, start = self.boxes.get(target), self.boxes[other]
+                    if end is not None and (end.x() > start.x() or end is root):
+                        self._arrow(start, end, {"call": "#2F72D6", "jump": "#C27C0E", "next": "#9A9A9A"}[kind],
+                                    kind == "next")
+        if self.data.isChecked():
+            info = a.info[name]
+            bottom = max((b.y() + b.rect().height() for b in self.boxes.values()), default=0) + 60
+            for title, values, x, colour, outward in (
+                    ("بيقرأ ⟵", info.reads, -(VAR_W + 60), "#2E9E4F", False),
+                    ("⟶ بيغيّر", info.writes, BOX_W + 60 - 30, "#D13438", True)):
+                shown = sorted(values, key=lambda v: (v not in a.names, -values[v], v))[:MAX_VARIABLES]
+                if not shown:
+                    continue
+                scene = self.view.scene()
+                scene.addText(title + (f"  (+{len(values) - len(shown)})" if len(values) > len(shown) else "")) \
+                    .setPos(x, bottom - 26)
+                for i, v in enumerate(shown):
+                    box = self._box(f"v:{v:06X}", x, bottom + i * (VAR_H + 8))
+                    if outward:
+                        self._arrow(root, box, colour, down=True)
+                    else:
+                        self._arrow(box, root, colour, up=True)
+        self._explain_routine(name)
+
+    def _draw_variable(self, address: int) -> None:
+        a = self.analysis
+        writers, readers = a.users(address)
+        height = max(len(writers[:16]), len(readers[:16]), 1) * (BOX_H + GAP_Y)
+        left = self._column(writers[:16], -(BOX_W + GAP_X), height, max(0, len(writers) - 16))
+        right = self._column(readers[:16], VAR_W + GAP_X, height, max(0, len(readers) - 16))
+        root = self._box(f"v:{address:06X}", 0, height / 2 - VAR_H / 2, middle=True)
+        for box in left:
+            self._arrow(box, root, "#D13438")
+        for box in right:
+            self._arrow(root, box, "#2E9E4F")
+        self.view.scene().addText("اللي بيغيّروه").setPos(-(BOX_W + GAP_X), -34)
+        self.view.scene().addText("اللي بيقروه").setPos(VAR_W + GAP_X, -34)
+        name, note = a.names.get(address, (f"${address:06X}", ""))
+
+        def links(names):
+            return "".join(f"<li>{self._anchor(n)}</li>" for n in names[:60]) or "<li>-</li>"
+        self.panel.setHtml(f"<div dir='rtl'><h3>{html.escape(name)} &nbsp; ${address:06X}</h3><p>{html.escape(note)}"
+                           f"</p><p><b>اللي بيغيّروه ({len(writers)}):</b></p><ul>{links(writers)}</ul>"
+                           f"<p><b>اللي بيقروه ({len(readers)}):</b></p><ul>{links(readers)}</ul></div>")
+
+    def _anchor(self, name: str) -> str:
+        note = self.analysis.routines[name].comment
+        return f"<a href='r:{name}'>{name}</a>" + (f" - {html.escape(note)}" if note else "")
+
+    def _explain_routine(self, name: str) -> None:
+        a = self.analysis
+        r, info = a.routines[name], a.info[name]
+        parts = [f"<div dir='rtl'><h3>{name} &nbsp; ${r.address}</h3>"]
+        if r.comment:
+            parts.append(f"<p><b>{html.escape(r.comment)}</b></p>")
+        parts.append("<ul>" + "".join(f"<li>{html.escape(s)}</li>" for s in codeinfo.describe(a, name)) + "</ul>")
+        for title, values in (("المتغيرات", sorted(set(info.reads) | set(info.writes))),):
+            if values:
+                rows = "".join(f"<li><a href='v:{v:06X}'>{html.escape(a.variable(v))}</a> "
+                               f"{'يقرأ' if v in info.reads else ''} {'يغيّر' if v in info.writes else ''}</li>"
+                               for v in values[:40])
+                parts.append(f"<p><b>{title}:</b></p><ul>{rows}</ul>")
+        if r.calls:
+            parts.append("<p><b>بينادي:</b></p><ul>" +
+                         "".join(f"<li>{self._anchor(n)}</li>" for n in r.calls) + "</ul>")
+        parts.append("</div><p><b>الكود:</b></p><pre dir='ltr'>" + html.escape(a.code(name, 60)) + "</pre>")
+        self.panel.setHtml("".join(parts))
+        self.search.setCurrentText(name)
+
+    def _arrow(self, start: _Box, end: _Box, colour: str, dashed=False, down=False, up=False) -> None:
+        a = QPointF(start.x() + start.rect().width(), start.y() + start.rect().height() / 2)
+        b = QPointF(end.x(), end.y() + end.rect().height() / 2)
+        if down:                                            # from the bottom of the routine into a variable
+            a = QPointF(start.x() + BOX_W * 0.75, start.y() + BOX_H)
+        if up:                                              # from a variable into the bottom of the routine
+            b = QPointF(end.x() + BOX_W * 0.25, end.y() + BOX_H)
         path = QPainterPath(a)
-        path.cubicTo(a + QPointF(GAP_X / 2, 0), b - QPointF(GAP_X / 2, 0), b)
-        colour = QColor({"call": "#2F72D6", "jump": "#C27C0E", "next": "#9A9A9A"}[kind])
-        pen = QPen(colour, 1.3)
-        if kind == "next":
+        if up:
+            path.cubicTo(a + QPointF(60, 0), b + QPointF(0, 70), b)
+        elif down:
+            path.cubicTo(a + QPointF(0, 70), b - QPointF(60, 0), b)
+        else:
+            path.cubicTo(a + QPointF(GAP_X / 2, 0), b - QPointF(GAP_X / 2, 0), b)
+        pen = QPen(QColor(colour), 1.3)
+        if dashed:
             pen.setStyle(Qt.PenStyle.DashLine)
         scene = self.view.scene()
         scene.addPath(path, pen)
-        scene.addPolygon(QPolygonF([b, b + QPointF(-9, -4), b + QPointF(-9, 4)]), QPen(colour), QBrush(colour))
+        head = [b, b + QPointF(-5, 9), b + QPointF(5, 9)] if up else [b, b + QPointF(-9, -5), b + QPointF(-9, 5)]
+        scene.addPolygon(QPolygonF(head), QPen(QColor(colour)), QBrush(QColor(colour)))
 
     def picture(self) -> QImage:
         scene = self.view.scene()
@@ -228,8 +371,8 @@ class CodeGraph(QWidget):
 
     def save(self, path: str = "") -> bool:
         if not path:
-            path, _ = QFileDialog.getSaveFileName(self, _tr("Save Picture..."),
-                                                  str(self.source.parent / f"graph_{self.root}.png"), "PNG (*.png)")
+            suggested = self.source.parent / f"graph_{self.root.replace(':', '_')}.png"
+            path, _ = QFileDialog.getSaveFileName(self, _tr("Save Picture..."), str(suggested), "PNG (*.png)")
         return bool(path) and self.picture().save(path)
 
 

@@ -177,6 +177,23 @@ def test_callgraph():
     check("graph: callers left, calls right", columns[-1] == ["MainLoop"] and "L000300" in columns[1], columns)
 
 
+def test_codeinfo():
+    from radide.retro.dev import codeinfo
+    src = "\n".join(["VDP_DATA equ $C00000", "Reset:", "        move.w #$1,($FFFFE402).w", "        bsr.w Draw",
+                     "        rts", "Draw:", "        move.w ($FFFFE402).w,d1", "        add.w d2,$20(a0)",
+                     "        cmpi.w #$5,$24(a0)", "        move.w d1,(VDP_DATA).l", "        rts"])
+    a = codeinfo.analyze(src, {0xFFE402: ("Level", "")}, {0x20: "X"})
+    d = a.info["Draw"]
+    check("analysis: reads, writes, hardware", 0xFFE402 in a.info["Reset"].writes and 0xFFE402 in d.reads
+          and d.ports == {"VDP_DATA"} and codeinfo.kind(a, "Draw") == "video", (d.reads, d.ports))
+    check("analysis: object fields and register inputs", d.fields == {0x20: "rw", 0x24: "r"}
+          and d.inputs == ["d2", "a0"], (d.fields, d.inputs))
+    check("analysis: who talks to whom", a.users(0xFFE402) == (["Reset"], ["Draw"])
+          and any("Draw (عن طريق Level)" in s for s in codeinfo.describe(a, "Reset")), codeinfo.describe(a, "Reset"))
+    check("analysis: the AI question carries the code", "```asm" in codeinfo.question(a, "Draw")
+          and "$20(a0)" in codeinfo.question(a, "Draw"))
+
+
 def test_project():
     """ROM -> project -> byte-identical rebuild and C that GCC accepts (needs clownassembler / GCC)."""
     import os
@@ -278,6 +295,7 @@ if __name__ == "__main__":
     test_project()
     test_video()
     test_callgraph()
+    test_codeinfo()
     test_extract()
     print(f"{len(FAILS)} failure(s)")
     raise SystemExit(len(FAILS))
